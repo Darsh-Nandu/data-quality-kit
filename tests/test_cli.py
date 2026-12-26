@@ -74,6 +74,14 @@ def test_outputs_and_history(files: Path) -> None:
     assert "not given" not in json.dumps(hidden)
 
 
+def test_sample(tmp_path: Path) -> None:
+    assert "orders" in dqk("sample").output
+    assert dqk("sample", "orders").exit_code == 0
+    assert dqk("sample", "orders").exit_code == 2  # does not overwrite
+    assert dqk("sample", "nope").exit_code == 2
+    assert dqk("check", "orders.csv").exit_code == 0
+
+
 def test_other_commands(files: Path) -> None:
     assert dqk("--version").output.strip() == __version__
     assert "churned" in dqk("schema", "good.csv").output

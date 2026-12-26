@@ -1,13 +1,11 @@
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 
 import pandas as pd
 import pytest
 
-sys.path.insert(0, str(Path(__file__).parents[1] / "examples" / "churn"))
-from make_data import clean_customers, plant_faults, production_batch
+from dqk.samples import clean_customers, plant_faults, production_batch
 
 
 @pytest.fixture(autouse=True)

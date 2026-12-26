@@ -94,7 +94,7 @@ class CompletenessCheck(BaseCheck):
             hidden = dataset.placeholder_mask(col)
             if hidden.any():
                 hidden_rate = float(hidden.mean())
-                found = sorted({str(v) for v in df[col][hidden].head(1000)})[:3]
+                found = sorted({str(v).removesuffix(".0") for v in df[col][hidden].head(1000)})[:3]
                 shown = ", ".join(repr(v) for v in found)
                 result.add_issue(
                     f"'{col}' uses {shown} in {pct(hidden_rate)} of rows, "

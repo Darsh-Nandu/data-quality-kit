@@ -96,3 +96,13 @@ def test_upload_limit(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr(server, "MAX_UPLOAD", 10)
     reply = client.post("/api/check", files={"file": ("a.csv", b"x\n" + b"1\n" * 20)})
     assert reply.status_code == 413
+
+
+def test_samples(client: TestClient) -> None:
+    csv = client.get("/samples/bikes.csv")
+    assert csv.text.startswith("trip_id,")
+    assert client.get("/samples/bikes.json").json()["gate"]["passed"] is True
+    assert client.get("/samples/bikes-again.json").json()["overall_severity"] == "none"
+    assert client.get("/samples/nope.csv").status_code == 404
+    assert client.get("/samples/nope.json").status_code == 404
+    assert client.get("/api/runs").json() == []  # looking at samples is not a check of your own

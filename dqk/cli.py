@@ -296,6 +296,28 @@ def schema(
     out.print(table)
 
 
+@app.command()
+def sample(
+    name: Annotated[str, typer.Argument(help="Sample to write. Leave out to list them.")] = "",
+    force: Annotated[bool, typer.Option("--force", help="Overwrite an existing file.")] = False,
+) -> None:
+    """Write a sample file with planted faults, to try the tool on."""
+    from dqk.samples import SAMPLES
+
+    if not name:
+        for key, s in SAMPLES.items():
+            out.print(f"[bold]{key}[/bold]  {s.about}")
+        return
+    with _clean_errors():
+        if name not in SAMPLES:
+            raise LoadError(f"No sample called '{name}'. Choose from: {', '.join(SAMPLES)}")
+        path = Path(SAMPLES[name].file)
+        if path.exists() and not force:
+            raise LoadError(f"{path} already exists. Use --force to overwrite it.")
+        SAMPLES[name].make().to_csv(path, index=False)
+    out.print(f"Wrote {path}. Next: dqk check {path}")
+
+
 @app.command("list-checks")
 def list_checks(contract: ContractOpt = None) -> None:
     """List the available checks, including those from plugins."""

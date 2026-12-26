@@ -96,14 +96,19 @@ class ValidityCheck(BaseCheck):
                 if hi is not None:
                     bad |= as_mask(values > hi)
                 bad &= ~dataset.placeholder_mask(col)
-                span = f"{'-∞' if lo is None else f'{lo:g}'} to {'∞' if hi is None else f'{hi:g}'}"
+                if hi is None:
+                    limit = f"is below {lo:g}"
+                elif lo is None:
+                    limit = f"is above {hi:g}"
+                else:
+                    limit = f"is outside {lo:g} to {hi:g}"
                 rates["range"][col] = self._report(
                     result,
                     bad,
                     series,
                     col,
                     "out_of_range",
-                    f"is outside {span}",
+                    limit,
                     "Look for unit mix-ups and typing errors, then clip, correct or drop.",
                 )
 

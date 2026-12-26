@@ -14,6 +14,7 @@ from dqk.core.contract import ContractError
 from dqk.core.loader import LoadError
 from dqk.history import History
 from dqk.report import render_html
+from dqk.samples import PAIRS, SAMPLES, catalogue, files, result
 
 MAX_UPLOAD = 500 * 1024 * 1024
 
@@ -44,11 +45,24 @@ def create_app(history: History | None = None, allowed_hosts: set[str] | None = 
 
     @app.get("/", response_class=HTMLResponse)
     def page() -> str:
-        return render_html(mode="server", version=__version__)
+        return render_html(mode="server", version=__version__, **catalogue())
 
     @app.get("/api/health")
     def health() -> dict[str, str]:
         return {"status": "ok", "version": __version__}
+
+    @app.get("/samples/{name}.csv", response_class=PlainTextResponse)
+    def sample_file(name: str) -> str:
+        make = files().get(f"{name}.csv")
+        if make is None:
+            raise HTTPException(404, "No such sample.")
+        return str(make().to_csv(index=False))
+
+    @app.get("/samples/{name}.json")
+    def sample_result(name: str) -> dict[str, Any]:
+        if name not in SAMPLES and name not in PAIRS:
+            raise HTTPException(404, "No such sample.")
+        return result(name)
 
     @app.post("/api/check")
     def check(

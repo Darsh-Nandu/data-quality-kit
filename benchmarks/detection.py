@@ -13,6 +13,7 @@ It only uses calls that exist in every release, so it can also be run against v0
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import sys
 import warnings
@@ -22,10 +23,17 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-sys.path.insert(0, str(Path(__file__).parents[1] / "examples" / "churn"))
-from make_data import clean_customers
+# Loaded by path, because older releases do not have this module.
+_spec = importlib.util.spec_from_file_location(
+    "dqk_samples", Path(__file__).parents[1] / "dqk" / "samples.py"
+)
+assert _spec is not None and _spec.loader is not None
+_samples = importlib.util.module_from_spec(_spec)
+sys.modules["dqk_samples"] = _samples
+_spec.loader.exec_module(_samples)
+clean_customers = _samples.clean_customers
 
-from dqk.core.dataset import DQKDataset
+from dqk.core.dataset import DQKDataset  # noqa: E402
 
 Rng = np.random.Generator
 Fault = Callable[[pd.DataFrame, Rng, float], pd.DataFrame]

@@ -140,20 +140,26 @@ class LabelQualityCheck(BaseCheck):
     def _conflicts(self, dataset: DQKDataset, label: str, result: CheckResult) -> None:
         """Rows with identical features but different labels: no model can get these right."""
         features = self._features(dataset, label)
-        # With few or coarse features, honest rows collide by chance.
-        if len(features) < 3:
-            return
         df = dataset.df
+        texts = [f for f in features if dataset.schema.column(f).role == ColumnRole.TEXT]
+        filled = np.ones(len(df), dtype=bool)
+        if texts:  # the same text with two labels is a conflict, whatever else differs
+            features = texts
+            filled = (df[texts].astype(str).apply(lambda s: s.str.strip()) != "").all(axis=1)
+            filled &= df[texts].notna().all(axis=1)
+        elif len(features) < 3:  # with few or coarse features, honest rows collide by chance
+            return
         if df[features].drop_duplicates().shape[0] < 0.5 * len(df):
             return
         n_labels = df.groupby(features, dropna=False, sort=False)[label].transform("nunique")
-        mask = (n_labels > 1).to_numpy(dtype=bool)
+        mask = (n_labels > 1).to_numpy(dtype=bool) & np.asarray(filled)
         if not mask.any():
             return
         rate = float(mask.mean())
         failed = rate >= self.conflict_fail
+        same = "text" if texts else "features"
         result.add_issue(
-            f"{int(mask.sum()):,} rows ({pct(rate)}) have the same features but different "
+            f"{int(mask.sum()):,} rows ({pct(rate)}) have the same {same} but different "
             f"'{label}' labels.",
             label,
             CheckSeverity.FAIL if failed else CheckSeverity.WARN,

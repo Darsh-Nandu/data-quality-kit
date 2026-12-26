@@ -106,7 +106,10 @@ class DistributionCheck(BaseCheck):
                 lower_fence=lo,
                 upper_fence=hi,
             )
-        if abs(skew) >= self.skew_warn and len(clean) >= _MIN_ROWS:
+        # Outliers are reported above. Only a skew that remains without them is worth a note.
+        ordinary = values[~mask].replace([np.inf, -np.inf], np.nan).dropna()
+        skew = float(ordinary.skew()) if ordinary.nunique() > 1 else 0.0
+        if abs(skew) >= self.skew_warn and len(ordinary) >= _MIN_ROWS:
             result.add_issue(
                 f"'{col}' is strongly skewed ({skew:.1f}).",
                 col,

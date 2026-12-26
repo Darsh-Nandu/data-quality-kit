@@ -26,7 +26,7 @@ _SAMPLE = 20_000
 
 _LABEL_NAME = re.compile(
     r"^(labels?|target|class|y|ground_truth|outcome|churn(ed)?|(is_)?fraud|survived|species|"
-    r"diagnosis)$",
+    r"diagnosis|sentiment)$",
     re.IGNORECASE,
 )
 _ID_NAME = re.compile(r"(^|_)(id|uuid|guid|key)$|[a-z]I[dD]$")
