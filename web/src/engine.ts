@@ -55,7 +55,7 @@ let ready;
 async function start(wheel) {
   const { loadPyodide } = await import(base + "pyodide.mjs");
   const py = await loadPyodide({ indexURL: base });
-  await py.loadPackage(["numpy", "pandas", "scipy", "pydantic", "pyyaml"]);
+  await py.loadPackage(["numpy", "pandas", "pydantic", "pyyaml"]);
   const reply = await fetch(wheel);
   if (!reply.ok) throw new Error("Could not download the dqk package.");
   py.unpackArchive(await reply.arrayBuffer(), "wheel");
@@ -68,6 +68,7 @@ onmessage = async ({ data: { id, wheel, method, args } }) => {
     const py = await ready;
     if (args.some((a) => typeof a === "string" && /\\.(parquet|pq)$/i.test(a)))
       await py.loadPackage("pyarrow");
+    if (method === "compare") await py.loadPackage("scipy");
     const values = args.map((a) => (typeof a === "string" ? a : py.toPy(a).tobytes()));
     py.globals.set("_args", py.toPy(values));
     const text = await py.runPythonAsync(

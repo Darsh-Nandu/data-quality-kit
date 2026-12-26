@@ -15,7 +15,6 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import numpy.typing as npt
 import pandas as pd
-from scipy import stats
 
 from dqk.checks.base import num
 from dqk.core.contract import DriftRules
@@ -158,6 +157,8 @@ def _js_distance(p: Vector, q: Vector) -> float:
 
 def _numeric(result: ColumnDriftResult, ref: pd.Series, cur: pd.Series, rules: DriftRules) -> None:
     r, c = ref.dropna(), cur.dropna()
+    from scipy import stats  # slow to import, and only drift needs it
+
     result.psi = _psi(r, c)
     result.p_value = float(stats.ks_2samp(r, c, method="asymp").pvalue)
     if result.p_value < rules.alpha and result.psi >= rules.psi_moderate:
@@ -190,6 +191,8 @@ def _categorical(
 ) -> None:
     r, c = (_as_text(s.dropna()).value_counts() for s in (ref, cur))
     names = r.index.union(c.index)
+    from scipy import stats
+
     a, b = (s.reindex(names, fill_value=0).to_numpy(float) for s in (r, c))
     p, q = a / a.sum(), b / b.sum()
     result.js_distance = round(_js_distance(p, q), 6)
