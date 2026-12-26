@@ -1,0 +1,19 @@
+name: Publish
+
+# Uses PyPI trusted publishing, so there is no token to store.
+on:
+  release:
+    types: [published]
+
+jobs:
+  pypi:
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: uv build
+      - uses: pypa/gh-action-pypi-publish@v1.14.3

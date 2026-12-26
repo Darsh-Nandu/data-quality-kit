@@ -1,404 +1,204 @@
-<div align="center">
+# DataQualityKit
 
-<img src="https://capsule-render.vercel.app/api?type=waving&color=gradient&customColorList=6,11,20&height=180&section=header&text=DataQualityKit&fontSize=52&fontColor=fff&animation=twinkling&fontAlignY=36&desc=Dataset%20quality%20auditing%20for%20ML%20teams&descAlignY=58&descSize=18" width="100%"/>
+[![CI](https://github.com/Darsh-Nandu/data-quality-kit/actions/workflows/ci.yml/badge.svg)](https://github.com/Darsh-Nandu/data-quality-kit/actions/workflows/ci.yml)
 
-[![CI](https://img.shields.io/github/actions/workflow/status/Darsh-Nandu/data-quality-kit/ci.yml?branch=main&label=CI&logo=github&style=for-the-badge)](https://github.com/Darsh-Nandu/data-quality-kit/actions)
-[![Coverage](https://img.shields.io/badge/coverage-66%25-4ade80?style=for-the-badge&logo=pytest&logoColor=white)](https://github.com/Darsh-Nandu/data-quality-kit)
-[![Tests](https://img.shields.io/badge/tests-46%20passing-4ade80?style=for-the-badge&logo=checkmarx&logoColor=white)](https://github.com/Darsh-Nandu/data-quality-kit/tree/main/tests)
-[![Python](https://img.shields.io/badge/python-3.10%20|%203.11%20|%203.12-3b82f6?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org)
-[![License: MIT](https://img.shields.io/badge/license-MIT-a855f7?style=for-the-badge)](LICENSE.md)
-[![Code style: ruff](https://img.shields.io/badge/linting-ruff-f97316?style=for-the-badge)](https://github.com/astral-sh/ruff)
+Find out what is wrong with a dataset before your model does.
 
-<br/>
+DataQualityKit checks a table, shows which rows are at fault, and stops your pipeline when the data
+should not be used. It also tells you when new data no longer looks like the data you trained on.
 
-> **DQK** audits your datasets across **six quality dimensions**, detects **distribution drift** between training and production data, and generates **interactive Plotly dashboards** - all in a single command.
+**[Try it in your browser](https://darsh-nandu.github.io/data-quality-kit/)**. The demo runs the
+real Python package inside the page, so files you open are not uploaded.
 
-```bash
-pip install dataqualitykit
-dqk check train.csv --fail-under 80 --output report.html
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/report-dark.png">
+  <img alt="Report for train.csv: not ready to use, 59 out of 100. A map shows each column as a lane, with blocks where values are missing, invalid, repeated or extreme." src="assets/report-light.png">
+</picture>
 
-</div>
+Each lane in the map is a column, and the file runs from left to right. In this example an import
+broke around row 900, a survey was switched off near row 2,300 and a job appended its last rows
+twice. A summary table would only have shown three percentages.
 
----
-
-## Why DataQualityKit?
-
-Garbage in, garbage out. Most ML failures trace back to data - missing values, silent type errors, severe class imbalance, training-serving skew. DQK makes these problems **visible and measurable** before they reach your model.
-
-| | Feature |
-|---|---|
-| 🔍 | **Six specialized checks** - completeness, validity, uniqueness, distributions, text quality, label quality |
-| 📊 | **Interactive HTML dashboards** - shareable Plotly reports, no server needed |
-| 📡 | **Drift detection** - PSI, KS test, Jensen-Shannon divergence, and chi-squared |
-| 🚦 | **CI/CD ready** - fail your pipeline if data quality drops below a score threshold |
-| 🔌 | **Plugin system** - register custom checks with a single decorator |
-| 🌐 | **Multi-source** - CSV, Parquet, JSON, HuggingFace Hub, SQL, pandas, polars |
-
----
-
-## Quickstart
-
-```python
-from dqk.core.dataset import DQKDataset
-
-# Load from any source
-ds = DQKDataset.from_csv("train.csv")
-ds = DQKDataset.from_parquet("data.parquet")
-ds = DQKDataset.from_huggingface("imdb", split="train")
-ds = DQKDataset.from_dataframe(my_df)
-
-# Run all checks
-report = ds.run_checks(label_col="target")
-
-print(f"Quality Score: {report.score.overall:.1f}/100  Grade: {report.score.grade}")
-# → Quality Score: 87.4/100  Grade: B
-
-# Save interactive dashboard
-report.save("report.html")   # Plotly dashboard
-report.save("report.json")   # Machine-readable JSON
-```
-
-**Sample CLI output:**
-
-```
-Loaded: 10,000 rows × 12 cols (csv)
-
-Quality Score: 74.3/100  (C)  WARN
-
-┌──────────────┬───────┬──────────┬─────────┐
-│ Check        │ Score │ Severity │ Issues  │
-├──────────────┼───────┼──────────┼─────────┤
-│ completeness │ 0.961 │ warn     │ 2       │
-│ validity     │ 1.000 │ pass     │ 0       │
-│ uniqueness   │ 0.980 │ pass     │ 1       │
-│ distribution │ 0.742 │ fail     │ 4       │
-│ text_quality │ 0.888 │ warn     │ 2       │
-│ label_quality│ 0.650 │ fail     │ 3       │
-└──────────────┴───────┴──────────┴─────────┘
-```
-
----
-
-## Sample Report
-
-<div align="center">
-  <img src="assets/sample_report.png" alt="DQK Interactive Report Dashboard" width="100%"/>
-  <sub><i>Interactive HTML report - gauge score, per-check bars, issue breakdown donut, and full issue table</i></sub>
-</div>
-
----
-
-## The Six Checks
-
-<table>
-<thead>
-<tr>
-<th width="160">Check</th>
-<th width="80" align="center">Weight</th>
-<th>What It Catches</th>
-</tr>
-</thead>
-<tbody>
-
-<tr>
-<td>🧩 <b>completeness</b></td>
-<td align="center">1.5×</td>
-<td>Per-column null rates, empty columns, row-level completeness, correlated missingness (MNAR pattern detection via Pearson correlation)</td>
-</tr>
-
-<tr>
-<td>✅ <b>validity</b></td>
-<td align="center">1.2×</td>
-<td>Type conformance, custom range guards <code>{col: (min, max)}</code>, regex pattern guards <code>{col: pattern}</code>, constant column detection</td>
-</tr>
-
-<tr>
-<td>🔑 <b>uniqueness</b></td>
-<td align="center">1.0×</td>
-<td>Exact row duplicates, key-column violations, fuzzy near-deduplication via MinHash LSH (optional, <code>pip install datasketch</code>)</td>
-</tr>
-
-<tr>
-<td>📈 <b>distribution</b></td>
-<td align="center">1.0×</td>
-<td>Z-score and IQR outlier detection, skewness / kurtosis, near-constant columns, high-cardinality categoricals, rare category flagging</td>
-</tr>
-
-<tr>
-<td>📝 <b>text_quality</b></td>
-<td align="center">0.8×</td>
-<td>Empty / whitespace strings, extreme length outliers, all-caps noise ratio, exact text duplicates, optional language consistency (langdetect)</td>
-</tr>
-
-<tr>
-<td>🏷️ <b>label_quality</b></td>
-<td align="center"><b>1.3×</b></td>
-<td>Class imbalance ratio (warn ≥ 5:1, fail ≥ 20:1), rare class detection, normalized label entropy, missing label rate</td>
-</tr>
-
-</tbody>
-</table>
-
-> Checks are weighted during aggregation. `label_quality` carries the highest weight (1.3×) because label noise has the most direct impact on model training.
-
-```python
-# Run a specific subset
-report = ds.run_checks(checks=["completeness", "distribution", "label_quality"])
-```
-
----
-
-## Drift Detection
-
-Compare training data against production (or any two snapshots) to catch distribution shift **before your model degrades silently**.
-
-```python
-from dqk.core.dataset import DQKDataset
-from dqk.drift import compare_datasets
-
-train = DQKDataset.from_csv("train.csv")
-prod  = DQKDataset.from_csv("production.csv")
-
-drift = compare_datasets(train, prod)
-
-print(f"Overall drift: {drift.overall_severity.value}")   # none | moderate | severe
-print(f"Drifted columns: {len(drift.drifted_columns)}/{len(drift.column_results)}")
-
-for col in drift.drifted_columns:
-    print(f"  [{col.severity.value:8}] {col.column:20} {col.note}")
-```
-
-```
-Overall drift: moderate
-Drifted columns: 2/7
-  [moderate ] age                  PSI=0.143, KS=0.112 (p=0.0031)
-  [severe   ] user_region          JS-div=0.341, χ²=84.21 (p=0.0000)
-```
-
-### Drift thresholds
-
-| Test | Metric | Moderate | Severe |
-|---|---|---|---|
-| **PSI** | Numeric distributions | ≥ 0.10 | ≥ 0.25 |
-| **KS test** | Numeric shape change | p < 0.05 | p < 0.001 |
-| **JS Divergence** | Categorical proportions | ≥ 0.10 | ≥ 0.30 |
-| **Chi-squared** | Categorical frequencies | p < 0.05 | p < 0.001 |
-
-Schema changes (added, removed, or type-changed columns) are also reported in `drift.schema_diff`.
-
----
-
-## CLI Reference
-
-```
-dqk check <source>        Run all quality checks
-dqk compare <ref> <cur>   Drift detection between two datasets
-dqk schema <source>       Print inferred column schema
-dqk list-checks           List all available check names
-```
-
-### `dqk check`
+## Start
 
 ```bash
-# Basic audit
-dqk check data.csv
-
-# Force fail if quality drops below threshold (CI-friendly)
-dqk check data.csv --fail-under 80
-
-# Run specific checks and save HTML report
-dqk check data.csv --checks completeness,validity,distribution -o report.html
-
-# HuggingFace dataset
-dqk check imdb --format hf --split test
+pip install "dataqualitykit[ui] @ git+https://github.com/Darsh-Nandu/data-quality-kit"
 ```
-
-### `dqk compare`
 
 ```bash
-dqk compare train.csv production.csv
-dqk compare train.csv production.csv --columns age,score,region --output drift.json
+dqk check train.csv                      # what is wrong with this file?
+dqk check train.csv -o report.html       # the same, as one web page that works offline
+dqk compare train.csv new_batch.csv      # has the data drifted?
+dqk ui                                   # the web app, on your own machine
 ```
 
----
+Files can be CSV, TSV, JSON or Parquet. Databases (`postgresql://...` with `--query`) and Hugging
+Face datasets (`hf://name`) work too, with the `sql` and `hf` extras.
 
-## CI/CD Integration
+## Contracts
 
-Drop data quality into your pipeline as a hard gate:
+Without any setup, the checks look for faults that are wrong in almost every dataset. A contract
+adds what only you know about yours. Draft one from data you trust, then edit it:
+
+```bash
+dqk init good.csv
+```
 
 ```yaml
-# .github/workflows/train.yml
-- name: Data Quality Gate
-  run: |
-    pip install dataqualitykit
-    dqk check data/train.csv --fail-under 80 --output artifacts/report.html
+version: 1
+columns:
+  customer_id:   {type: string, unique: true, max_missing: 0}
+  age:           {type: integer, min: 18, max: 100, max_missing: 0.02}
+  plan:          {type: string, allowed: [basic, plus, pro]}
+  churned:       {type: integer, role: label, allowed: [0, 1]}
+gate:
+  min_score: 85
+  ignore: [age.outliers]      # accepted, and listed as such in the report
+drift:
+  fail_on: severe
 ```
 
-Exit code `0` = passes threshold. Exit code `1` = fails → blocks the pipeline.
+`dqk check` uses `dqk.yaml` in the current folder when there is one.
 
----
+## In a pipeline
 
-## Data Sources
+The exit code is 0 when the data passes, 1 when it is blocked and 2 when the check could not run.
 
-| Source | Constructor | Notes |
-|---|---|---|
-| CSV | `from_csv("data.csv")` | Any `pandas.read_csv` kwargs accepted |
-| Parquet | `from_parquet("data.parquet")` | |
-| JSON / JSONL | `from_json("data.jsonl")` | Auto-detects array vs. lines |
-| HuggingFace Hub | `from_huggingface("imdb", split="train")` | Requires `pip install datasets` |
-| SQL | `from_sql("postgresql://...", query=...)` | SQLAlchemy connection string |
-| pandas DataFrame | `from_dataframe(df)` | |
-| polars DataFrame | `from_dataframe(df)` | Auto-detected |
+```yaml
+- uses: Darsh-Nandu/data-quality-kit@main
+  with:
+    source: data/train.csv
+    contract: dqk.yaml
+```
 
----
-
-## Plugin System
-
-Register custom checks without modifying library source:
+From Python:
 
 ```python
-from dqk.scoring.scorer import register_check
-from dqk.checks.base import BaseCheck, CheckSeverity
+from dqk import DQKDataset, compare_datasets
+
+report = DQKDataset.load("train.csv", contract="dqk.yaml").run_checks()
+if not report.passed:
+    raise SystemExit(report.gate.reasons)
+
+for issue in report.issues:
+    print(issue.severity.value, issue.message, [s.row for s in issue.samples])
+```
+
+[`examples/churn`](examples/churn) is a complete run: a faulty file is blocked, cleaned, checked
+again and used for training, and then a later batch is found to have drifted. On 2,000 new
+customers, the model trained on the raw file scores an AUC of 0.755, and the one trained after the
+gate scores 0.781. The data is synthetic.
+
+```bash
+python examples/churn/pipeline.py
+```
+
+## What it checks
+
+| Check | Looks for |
+|---|---|
+| completeness | missing values, empty columns, stand-ins such as `?` and `-999` |
+| validity | wrong types, broken contract rules, one value spelled several ways, constant columns |
+| uniqueness | repeated rows, reused IDs, near-duplicate text (optional) |
+| distribution | extreme values, strong skew, rare categories |
+| text_quality | blank, very short, very long, all-caps and repeated texts, mixed languages (optional) |
+| label_quality | missing labels, imbalance, same input with different labels, features that give the label away |
+
+The score is a weighted average of the checks. If any check fails, the score cannot go above 59, so
+a good average never hides a serious fault.
+
+Drift is judged by the size of the change: PSI for numbers and Jensen-Shannon distance for
+categories, plus missing values, new categories and changed types. The p-value only rules out
+noise, because with enough rows every change is significant.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/drift-dark.png">
+  <img alt="Drift between training and production data, with before and after charts for country, plan, monthly spend and satisfaction." src="assets/drift-light.png">
+</picture>
+
+## How well it works
+
+[`benchmarks/detection.py`](benchmarks/detection.py) plants 12 kinds of fault, one at a time, in 20
+clean files of 2,000 rows, and counts how many are reported on the right column without a contract.
+
+| | v0.1 | v0.2 |
+|---|---|---|
+| Found, 2 to 10% of rows affected | 100 of 240 | 220 of 240 |
+| Found, 0.5% of rows affected | 80 of 240 | 200 of 240 |
+| False alarms per clean file | 7.0 | 0 |
+
+I wrote both the planted faults and the checks, so expect lower numbers on your data. Two things it
+misses here: values that are off by a factor of 3, which still look plausible, and gaps in under 5%
+of rows, which are not reported unless a contract says so.
+
+Checking 1 million rows and 11 columns takes about 8 seconds on my laptop.
+
+## Your own checks
+
+```python
+# my_checks.py
+from dqk import BaseCheck, CheckSeverity, register_check
+
 
 @register_check
-class PIICheck(BaseCheck):
-    name = "pii_detection"
-    description = "Detect columns containing PII (emails, phone numbers, SSNs)"
-    weight = 1.5
+class NoWeekendOrders(BaseCheck):
+    name = "no_weekend_orders"
+    description = "Orders placed on a day the shop is closed"
 
     def run(self, dataset):
         result = self._empty_result()
-        import re
-        email_pattern = re.compile(r"[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+")
-        for col in dataset.schema.text_columns:
-            series = dataset.df[col].dropna().astype(str)
-            hits = series.str.contains(email_pattern).sum()
-            if hits > 0:
-                result.add_issue(
-                    f"Column '{col.name}' contains {hits} email addresses.",
-                    column=col.name,
-                    severity=CheckSeverity.FAIL,
-                )
-        result.score = 0.0 if result.issues else 1.0
+        weekend = (dataset.dates("ordered_at").dt.dayofweek >= 5).to_numpy()
+        if weekend.any():
+            result.add_issue(
+                f"{weekend.sum()} orders were placed on a weekend.",
+                "ordered_at",
+                CheckSeverity.WARN,
+                kind="invalid",
+                mask=weekend,
+                values=dataset.df["ordered_at"],
+                penalty=0.1,
+            )
         return result
-
-# Now available everywhere
-report = ds.run_checks(checks=["completeness", "pii_detection"])
 ```
 
----
+Add `plugins: [my_checks.py]` to the contract to use it from the command line. Plugins run code, so
+only load contracts you trust. The web app refuses contracts that have plugins.
 
-## Scoring
+## Privacy
 
-The overall score is a **weighted average** of all active check scores, scaled 0-100:
+- Nothing leaves your machine. `dqk ui` only answers your own browser, and refuses requests from
+  other sites.
+- Reports quote example values. Use `--hide-values` before you share one about sensitive data.
+- `dqk ui` keeps past reports, with their example values, in `~/.dqk/history.db`. Set `DQK_HOME` to
+  move it.
 
-```
-overall = Σ(check_score × weight) / Σ(weight)  × 100
-```
-
-Checks that produce `SKIP` (e.g. `text_quality` on a dataset with no text columns) are excluded from the denominator.
-
-| Score | Grade | Meaning |
-|---|---|---|
-| 90 - 100 | **A** 🟢 | Production-ready |
-| 75 - 89  | **B** 🟡 | Minor issues, review recommended |
-| 60 - 74  | **C** 🟠 | Significant issues, fix before training |
-| 40 - 59  | **D** 🔴 | Major problems |
-| 0 - 39   | **F** ⛔ | Do not use for training |
-
----
-
-## Architecture
+## How it is built
 
 ```
-dataqualitykit/
-│
-├── dqk/
-│   ├── checks/
-│   │   ├── base.py              CheckResult · CheckIssue · BaseCheck
-│   │   ├── completeness.py      Null rates · MNAR pattern detection
-│   │   ├── validity.py          Types · range guards · regex guards
-│   │   ├── uniqueness.py        Exact dedup · MinHash fuzzy dedup
-│   │   ├── distribution.py      Outliers · skewness · cardinality
-│   │   ├── text_quality.py      Length · empty · all-caps · langdetect
-│   │   └── label_quality.py     Imbalance · rare classes · entropy
-│   │
-│   ├── core/
-│   │   ├── dataset.py           DQKDataset - main entry point
-│   │   ├── loader.py            CSV · JSON · Parquet · HF · SQL · Polars
-│   │   └── schema.py            DatasetSchema · ColumnMeta · ColumnDtype
-│   │
-│   ├── scoring/
-│   │   └── scorer.py            Weighted aggregation · Plotly report · registry
-│   │
-│   ├── drift.py                 PSI · KS · JS-divergence · chi-squared
-│   └── cli.py                   Typer CLI - check · compare · schema · list-checks
-│
-└── tests/
-    ├── test_checks.py           46 tests · bug regressions · drift · scoring
-    └── test_dataset.py          Core dataset tests
+ file, SQL, dataframe ─► loader ─► DQKDataset ─► checks ─► score and gate ─► exit code
+                         (types       ▲            │
+                         and roles)   │            └─► rows at fault ─► fault map
+                              contract (dqk.yaml)                          │
+                                                                           ▼
+                          one web page: saved report, local app and online demo
 ```
 
-### Data flow
-
-```
-  Source (CSV / Parquet / HF / SQL / DataFrame)
-       │
-       ▼
-  DQKDataset  ──► DatasetSchema (column dtypes, roles, stats)
-       │
-       ▼
-  run_checks()
-       │
-       ├──► CompletenessCheck  ──┐
-       ├──► ValidityCheck       │
-       ├──► UniquenessCheck     ├──► CheckResult (score, severity, issues, metrics)
-       ├──► DistributionCheck   │
-       ├──► TextQualityCheck    │
-       └──► LabelQualityCheck  ──┘
-                                │
-                                ▼
-                          _aggregate_score()  (weighted average)
-                                │
-                                ▼
-                          QualityReport  ──► .save("report.html")  Plotly dashboard
-                                        ──► .save("report.json")  JSON
-```
-
----
+The page in [`web/`](web) is React and TypeScript, built into a single HTML file that ships with
+the package. It gets its data from the saved report itself, from the local server, or from the same
+Python code running in the browser through Pyodide.
 
 ## Development
 
 ```bash
-git clone https://github.com/Darsh-Nandu/data-quality-kit.git
-cd data-quality-kit
 pip install -e ".[dev]"
-
-# Run tests
-pytest tests/ -v --cov=dqk
-
-# Lint
-ruff check dqk/
-
-# Type check
-mypy dqk/ --ignore-missing-imports
+pytest -n auto && ruff check . && mypy
 ```
-
-### Optional extras
 
 ```bash
-pip install dataqualitykit[text]    # langdetect + presidio PII detection
-pip install dataqualitykit[labels]  # cleanlab label noise detection
-pip install dataqualitykit[all]     # everything
+cd web && npm ci && npm run build
 ```
 
----
+The build updates `dqk/_web/app.html`, which is committed, so that installing the package does not
+need Node.
 
-## License
-
-MIT © [Darsh Nandu](https://github.com/Darsh-Nandu)
-
-<div align="center">
-<img src="https://capsule-render.vercel.app/api?type=waving&color=gradient&customColorList=6,11,20&height=100&section=footer" width="100%"/>
-</div>
+[Changelog](CHANGELOG.md) · [MIT license](LICENSE.md)

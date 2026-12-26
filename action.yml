@@ -1,0 +1,61 @@
+name: DataQualityKit
+description: Check a dataset, or compare it with a reference, and fail the job when it should not be used.
+branding:
+  icon: check-square
+  color: green
+
+inputs:
+  source:
+    description: File or URL to check.
+    required: true
+  reference:
+    description: Compare the source with this file instead, and fail on drift.
+    default: ""
+  contract:
+    description: Path to a dqk.yaml contract. ./dqk.yaml is used when it exists.
+    default: ""
+  min-score:
+    description: Fail below this score (0 to 100).
+    default: ""
+  fail-on:
+    description: "Level that fails the job. Checks: fail, warn or never. Drift: severe, moderate or never."
+    default: ""
+  report:
+    description: Where to save the web page report.
+    default: dqk-report.html
+
+runs:
+  using: composite
+  steps:
+    - name: Install DataQualityKit
+      shell: bash
+      env:
+        ACTION: ${{ github.action_path }}
+      run: |
+        python3 -m venv "$RUNNER_TEMP/dqk"
+        "$RUNNER_TEMP/dqk/bin/pip" install --quiet "${ACTION}[parquet]"
+
+    # Inputs go through the environment, so that they cannot inject shell code.
+    - name: Run
+      shell: bash
+      env:
+        SOURCE: ${{ inputs.source }}
+        REFERENCE: ${{ inputs.reference }}
+        CONTRACT: ${{ inputs.contract }}
+        MIN_SCORE: ${{ inputs.min-score }}
+        FAIL_ON: ${{ inputs.fail-on }}
+        REPORT: ${{ inputs.report }}
+      run: |
+        options=(--output "$REPORT")
+        [ -n "$CONTRACT" ] && options+=(--contract "$CONTRACT")
+        [ -n "$FAIL_ON" ] && options+=(--fail-on "$FAIL_ON")
+        if [ -n "$REFERENCE" ]; then
+          "$RUNNER_TEMP/dqk/bin/dqk" compare "${options[@]}" -- "$REFERENCE" "$SOURCE"
+        else
+          [ -n "$MIN_SCORE" ] && options+=(--min-score "$MIN_SCORE")
+          summary="$RUNNER_TEMP/dqk-summary.md"
+          code=0
+          "$RUNNER_TEMP/dqk/bin/dqk" check "${options[@]}" --output "$summary" -- "$SOURCE" || code=$?
+          [ -f "$summary" ] && cat "$summary" >> "$GITHUB_STEP_SUMMARY"
+          exit "$code"
+        fi
