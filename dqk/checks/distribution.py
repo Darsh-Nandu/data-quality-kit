@@ -6,6 +6,7 @@ import re
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
+import numpy.typing as npt
 import pandas as pd
 
 from dqk.checks.base import BaseCheck, BoolMask, CheckResult, CheckSeverity, num, pct
@@ -15,6 +16,8 @@ if TYPE_CHECKING:
     from dqk.core.dataset import DQKDataset
 
 _MIN_ROWS = 20
+_GAP = 1.5
+_LOG_GAP = 1.35  # a step on a log scale is already a multiple
 _CODE_NAME = re.compile(
     r"(^|[\W_])(id|zip|zip_?code|postcode|postal_?code|phone|fax|fips|isbn|issn|ean|sku)$", re.I
 )
@@ -23,9 +26,9 @@ _MAX_CATEGORIES = 50
 
 class DistributionCheck(BaseCheck):
     """
-    Extreme values are found with Tukey's outer fences (3 x IQR). Skewed columns without negative
-    values, such as income or counts, are tested on a log scale, so a normal long tail is not
-    reported as an error.
+    A value is extreme when it lies outside Tukey's outer fences (3 x IQR) and a gap separates it
+    from the ordinary values. Skewed columns without negative values, such as income or counts, are
+    judged on a log scale. Together this keeps a normal long tail from being reported as an error.
     """
 
     name = "distribution"
@@ -131,13 +134,24 @@ class DistributionCheck(BaseCheck):
         shift = 0.0 if clean.quantile(0.01) > 0 else 1.0
         scaled = np.log(clean[clean + shift > 0] + shift) if log_scale else clean
         q1, q3 = float(scaled.quantile(0.25)), float(scaled.quantile(0.75))
-        reach = self.iqr_multiplier * (q3 - q1)
-        if reach == 0:  # at least half of the values are identical, so fences mean nothing
-            return np.zeros(len(values), dtype=bool), q1, q3, log_scale
-        lo, hi = q1 - reach, q3 + reach
-        if log_scale:
-            # Tiny values are normal in such data, so only the upper end is tested.
-            lo, hi = float(clean.min()), float(np.exp(hi) - shift)
+        spread = q3 - q1
+        none = np.zeros(len(values), dtype=bool)
+        if spread == 0:  # at least half of the values are identical, so fences mean nothing
+            return none, q1, q3, log_scale
+
+        ordered = np.unique(scaled.to_numpy(dtype=float))
+        gap = _LOG_GAP if log_scale else _GAP
+        last = _last_ordinary((ordered - q3) / spread, self.iqr_multiplier, gap)
+        # Tiny values are normal on a log scale, so only the upper end is tested.
+        first = (
+            -1
+            if log_scale
+            else _last_ordinary(((q1 - ordered) / spread)[::-1], self.iqr_multiplier, gap)
+        )
+        hi = float(ordered[last])
+        lo = float(clean.min()) if log_scale else float(ordered[::-1][first])
+        # The largest ordinary value itself, not its rounded logarithm.
+        hi = float(clean[scaled.index][scaled <= hi].max())
         mask = ((values < lo) | (values > hi)).to_numpy(dtype=bool)
         return mask, round(lo, 6), round(hi, 6), log_scale
 
@@ -172,6 +186,22 @@ class DistributionCheck(BaseCheck):
             fix="Look for typing errors, or group these into 'other'.",
             categories=list(rare.index[:20]),
         )
+
+
+def _last_ordinary(distance: npt.NDArray[np.float64], fence: float, gap: float) -> int:
+    """Position of the last value before the extreme ones; the last of all if none is extreme.
+
+    ``distance`` is sorted and counts how many times the usual spread a value lies outside the
+    middle half. Being far out is not enough: incomes, city sizes and test scores all have long
+    tails without a single error. A mistake stands apart, so there has to be a gap as well, a step
+    to a value at least ``gap`` times as far out as the one before it.
+    """
+    far = np.flatnonzero(distance > fence)
+    if len(far) == 0 or far[0] == 0:
+        return len(distance) - 1
+    before = np.maximum(distance[far - 1], 1.0)
+    jumps = np.flatnonzero(distance[far] / before >= gap)
+    return int(far[jumps[0]]) - 1 if len(jumps) else len(distance) - 1
 
 
 def _is_code(name: str, values: pd.Series, dtype: ColumnDtype) -> bool:

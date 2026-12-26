@@ -36,6 +36,8 @@ RAHA = ("BigDaMa/raha", "7be1334b8c7bbdac3f47ef514fb3e1e8c5fc181c")
 ED2 = ("BigDaMa/ExampleDrivenErrorDetection", "ae8bc24fc441957d9a29e5fa4cc247f1805d8b4d")
 MATELDA = ("LUH-DBS/Matelda", "d180052c80614c57831a42950550d47b00eb513f")
 SEEN = ["beers", "flights", "hospital", "movies_1", "rayyan"]
+FRESH = {"DGov_NO": "fresh_numbers", "DGov_FD": "fresh_rules", "DGov_Typo": "fresh_typos"}
+GROUPS = ["seen", "unseen", "government", *FRESH.values()]
 MAX_ROWS = 20_000  # the largest tables are cut to their first rows, for every tool alike
 
 warnings.filterwarnings("ignore")
@@ -48,8 +50,10 @@ def fetch(folder: Path) -> None:
         api = f"https://api.github.com/repos/{repo}/git/trees/{sha}?recursive=1"
         with urllib.request.urlopen(api, timeout=60) as r:
             tree = json.load(r)["tree"]
+        paths = [item["path"].split("/") for item in tree]
+        used = {p[2] for p in paths if p[:2] == ["datasets", "DGov_NTR"] and len(p) > 3}
         for item in tree:
-            where = _place(repo, item["path"])
+            where = _place(repo, item["path"], used)
             if where:
                 url = f"https://raw.githubusercontent.com/{repo}/{sha}/{item['path']}"
                 jobs.append((folder / where, urllib.parse.quote(url, safe=":/"), item["sha"]))
@@ -72,7 +76,7 @@ def fetch(folder: Path) -> None:
     print(f"{len(jobs)} files in {folder}, all with the right contents")
 
 
-def _place(repo: str, path: str) -> str | None:
+def _place(repo: str, path: str, used: set[str]) -> str | None:
     """Where a file of one of the repositories goes, or None if it is not used."""
     top, *middle, name = ["", *path.split("/")][-max(2, path.count("/") + 1) :]
     if top != "datasets" or (not middle and repo != ED2[0]):
@@ -85,6 +89,8 @@ def _place(repo: str, path: str) -> str | None:
         return f"{'seen' if middle[0] in SEEN else 'unseen'}/{middle[0]}/{name}"
     if repo == MATELDA[0] and middle[0] == "DGov_NTR":
         return f"government/{middle[1]}/{name}"
+    if repo == MATELDA[0] and middle[0] in FRESH and middle[1] not in used:
+        return f"{FRESH[middle[0]]}/{middle[1]}/{name}"
     return None
 
 
@@ -270,7 +276,7 @@ def _scores(path: str) -> tuple[float, float]:
 
 def scores(data: Path, workers: int) -> None:
     """Does a file score higher once its errors are corrected?"""
-    paths = [str(p) for g in ("seen", "unseen", "government") for p in sorted((data / g).iterdir())]
+    paths = [str(p) for g in GROUPS for p in sorted((data / g).iterdir())]
     with ProcessPoolExecutor(workers) as pool:
         pairs = list(pool.map(_scores, paths))
     up = sum(a < b for a, b in pairs)
@@ -287,7 +293,7 @@ def main() -> None:
     parser.add_argument("tool", nargs="?", choices=list(TOOLS))
     parser.add_argument("--data", type=Path, default=Path.home() / ".cache/dqk-benchmark/data")
     parser.add_argument("--out", type=Path, default=Path(__file__).parent / "out")
-    parser.add_argument("--group", action="append", choices=["seen", "unseen", "government"])
+    parser.add_argument("--group", action="append", choices=GROUPS)
     parser.add_argument("--workers", type=int, default=4)
     args = parser.parse_args()
     if args.action == "fetch":
@@ -299,7 +305,7 @@ def main() -> None:
     elif args.tool is None:
         parser.error("say which tool to run")
     else:
-        groups = args.group or ["seen", "unseen", "government"]
+        groups = args.group or GROUPS
         run(args.tool, args.data, args.out, groups, args.workers)
 
 
