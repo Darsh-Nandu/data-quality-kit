@@ -313,6 +313,7 @@ SAMPLES: dict[str, Sample] = {
         "One sensor switched to Fahrenheit for a while, and another was unplugged.",
         "sensors.csv",
         _faulty_sensors,
+        "columns:\n  co2: {max_missing: 0.05}\n",
     ),
     "reviews": Sample(
         "Product reviews",

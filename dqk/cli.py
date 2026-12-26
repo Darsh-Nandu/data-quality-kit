@@ -175,9 +175,8 @@ def _print_report(report: QualityReport) -> None:
         out.print(f"\n[dim]{len(report.waived)} accepted in the contract and not counted.[/dim]")
 
     score = report.score
-    note = f" [dim](capped from {score.capped_from:g})[/dim]" if score.capped_from else ""
     verdict = "[green]Passed[/green]" if report.passed else "[red]Blocked[/red]"
-    out.print(f"\n[bold]{verdict}[/bold]  {score.overall:g}/100, grade {score.grade}{note}")
+    out.print(f"\n[bold]{verdict}[/bold]  {score.overall:g}/100, grade {score.grade}")
     for reason in report.gate.reasons:
         out.print(f"  {escape(reason)}", highlight=False)
 

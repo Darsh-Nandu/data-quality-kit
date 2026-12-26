@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from dqk import DQKDataset
+from dqk import DQKDataset, samples
 from dqk.scoring.scorer import QualityReport
 
 
@@ -38,11 +38,28 @@ def test_clean_data_has_no_warnings(customers: pd.DataFrame) -> None:
     assert report.score.grade == "A"
 
 
-def test_a_failed_check_caps_the_score(report: QualityReport) -> None:
+def test_a_failed_check_keeps_the_score_below_60(report: QualityReport) -> None:
     assert report.failed_checks()
-    assert report.score.overall <= 59
-    assert report.score.capped_from is not None
-    assert report.score.capped_from > 59
+    assert report.score.overall < 60
+
+
+def test_the_score_follows_the_damage(customers: pd.DataFrame) -> None:
+    def score(share: float, columns: list[str]) -> float:
+        df = customers.copy()
+        for n, col in enumerate(columns):
+            df.loc[df.sample(frac=share, random_state=n).index, col] = None
+        return DQKDataset.from_dataframe(df).run_checks().score.overall
+
+    by_share = [score(s, ["age"]) for s in (0, 0.06, 0.2, 0.4, 0.6, 0.9)]
+    assert by_share == sorted(set(by_share), reverse=True)  # every step is lower than the last
+    by_columns = [score(0.6, ["age", "plan", "country"][:n]) for n in (1, 2, 3)]
+    assert by_columns == sorted(set(by_columns), reverse=True)
+
+
+def test_samples_do_not_all_score_the_same() -> None:
+    scores = {n: samples.result(n)["score"]["overall"] for n in samples.SAMPLES}
+    assert len(set(scores.values())) == len(scores)
+    assert max(scores.values()) - min(scores.values()) > 50
 
 
 def test_samples_point_at_the_right_rows(report: QualityReport, faulty: pd.DataFrame) -> None:

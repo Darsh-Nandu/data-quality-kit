@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -14,6 +15,9 @@ if TYPE_CHECKING:
     from dqk.core.dataset import DQKDataset
 
 _MIN_ROWS = 20
+_CODE_NAME = re.compile(
+    r"(^|[\W_])(id|zip|zip_?code|postcode|postal_?code|phone|fax|fips|isbn|issn|ean|sku)$", re.I
+)
 _MAX_CATEGORIES = 50
 
 
@@ -75,7 +79,7 @@ class DistributionCheck(BaseCheck):
     ) -> None:
         values = dataset.numeric(col).mask(dataset.placeholder_mask(col))
         clean = values.replace([np.inf, -np.inf], np.nan).dropna()
-        if len(clean) < 4:
+        if len(clean) < 4 or _is_code(col, clean, dataset.schema.column(col).dtype):
             return
         skew = float(clean.skew()) if clean.nunique() > 1 else 0.0
         skewness[col] = round(skew, 4)
@@ -168,3 +172,12 @@ class DistributionCheck(BaseCheck):
             fix="Look for typing errors, or group these into 'other'.",
             categories=list(rare.index[:20]),
         )
+
+
+def _is_code(name: str, values: pd.Series, dtype: ColumnDtype) -> bool:
+    """Zip codes, phone and account numbers are names made of digits. None of them is extreme."""
+    if _CODE_NAME.search(name):
+        return True
+    if dtype != ColumnDtype.INTEGER or values.min() < 10_000:
+        return False
+    return len(str(int(values.min()))) == len(str(int(values.max())))

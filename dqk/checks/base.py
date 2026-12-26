@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import math
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -63,19 +66,45 @@ class CheckIssue(BaseModel):
     extra: dict[str, Any] = Field(default_factory=dict)
 
 
+@dataclass(frozen=True, slots=True)
 class Fault:
     """Which cells an issue covers. Kept in memory only, to draw the fault map."""
 
-    __slots__ = ("column", "kind", "mask")
+    column: str | None
+    kind: FaultKind
+    mask: BoolMask
+    code: str = ""
+    severity: CheckSeverity = CheckSeverity.WARN
 
-    def __init__(self, column: str | None, kind: FaultKind, mask: BoolMask) -> None:
-        self.column = column
-        self.kind = kind
-        self.mask = mask
+
+# Below this score there is something to fix, and above it there is not.
+READY = 0.6
+
+
+def score_issues(
+    issues: Iterable[CheckIssue], weight: Callable[[CheckIssue], float] = lambda _: 1.0
+) -> float:
+    """Turn issues into a score from 0 to 1.
+
+    Failures decide which side of ``READY`` the score is on. How far it moves from there depends on
+    how many issues there are and how much data they touch. Each further issue takes a share of what
+    is left, so a file with ten failures still scores lower than one with five.
+    """
+    fails = warns = 0.0
+    for i in issues:
+        if i.code == "empty_dataset":
+            return 0.0
+        if i.severity == CheckSeverity.FAIL:
+            fails += (0.1 + i.penalty) * weight(i)
+        elif i.severity == CheckSeverity.WARN:
+            warns += (0.03 + i.penalty) * weight(i)
+    if fails:
+        return round(READY * math.exp(-fails - warns / 2), 4)
+    return round(READY + (1 - READY) * math.exp(-warns), 4)
 
 
 class CheckResult(BaseModel):
-    """Output of one check. The score starts at 1 and every penalty comes from a listed issue."""
+    """Output of one check. The score is 1 without issues, and every issue lowers it."""
 
     check_name: str
     score: float = Field(ge=0.0, le=1.0, description="0 to 1; higher is better")
@@ -112,7 +141,7 @@ class CheckResult(BaseModel):
         fix: str = "",
         **extra: Any,
     ) -> None:
-        """Record an issue and take its penalty off the score.
+        """Record an issue and lower the score. ``penalty`` says how much, and 0.1 is a lot.
 
         ``mask`` marks the affected rows by position. With ``values`` it also provides the
         examples shown to the user.
@@ -127,7 +156,7 @@ class CheckResult(BaseModel):
                 value = None if values is None else _plain(values.iloc[int(pos)])
                 samples.append(RowSample(row=int(pos), value=value))
             if kind is not None:
-                self._faults.append(Fault(column, kind, mask))
+                self._faults.append(Fault(column, kind, mask, code, severity))
 
         self.issues.append(
             CheckIssue(
@@ -144,7 +173,7 @@ class CheckResult(BaseModel):
                 extra=extra,
             )
         )
-        self.score = round(max(0.0, self.score - penalty), 4)
+        self.score = score_issues(self.issues)
         if severity_rank(severity) > severity_rank(self.severity):
             self.severity = severity
 

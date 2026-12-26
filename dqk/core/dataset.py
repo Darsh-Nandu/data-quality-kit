@@ -160,6 +160,8 @@ class DQKDataset:
             allowed = {str(a).strip().lower() for a in (rule.allowed or [])} if rule else set()
             text = series.astype(str).str.strip().str.lower()
             hits = text.isin(_PLACEHOLDERS - allowed) & series.notna()
+            if (meta.n_unique or 0) > len(series) / 2:  # a film can be called 'Unknown'
+                hits &= text.map(text[hits].value_counts()).fillna(0) >= 3
             return as_mask(hits)
         if meta.dtype in (ColumnDtype.INTEGER, ColumnDtype.FLOAT) and meta.role != ColumnRole.ID:
             values = self.numeric(col)

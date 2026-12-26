@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 from dqk.checks.base import BaseCheck
 from dqk.checks.completeness import CompletenessCheck
+from dqk.checks.consistency import ConsistencyCheck
 from dqk.checks.distribution import DistributionCheck
 from dqk.checks.label_quality import LabelQualityCheck
 from dqk.checks.text_quality import TextQualityCheck
@@ -23,6 +24,7 @@ if TYPE_CHECKING:
 _BUILT_IN: tuple[type[BaseCheck], ...] = (
     CompletenessCheck,
     ValidityCheck,
+    ConsistencyCheck,
     UniquenessCheck,
     DistributionCheck,
     TextQualityCheck,

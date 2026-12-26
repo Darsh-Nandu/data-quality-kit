@@ -20,7 +20,7 @@ class CompletenessCheck(BaseCheck):
     def __init__(
         self,
         warn_threshold: float = 0.05,
-        fail_threshold: float = 0.20,
+        fail_threshold: float = 0.50,
         max_missing: dict[str, float] | None = None,
     ) -> None:
         """

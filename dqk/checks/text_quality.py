@@ -51,11 +51,15 @@ class TextQualityCheck(BaseCheck):
         if not cols:
             return self._skip("No free-text columns found.")
         result = self._empty_result()
-        metrics = {col: self._one_column(df[col], col, result) for col in cols}
+        # Repeats only leak from train to test when there is something to train on.
+        trains = any(c.role == ColumnRole.LABEL for c in dataset.schema.columns)
+        metrics = {col: self._one_column(df[col], col, result, trains) for col in cols}
         result.metrics = {"text_columns_checked": cols, "column_metrics": metrics}
         return result
 
-    def _one_column(self, series: pd.Series, col: str, result: CheckResult) -> dict[str, Any]:
+    def _one_column(
+        self, series: pd.Series, col: str, result: CheckResult, trains: bool
+    ) -> dict[str, Any]:
         present = series.notna()
         text = series.where(present, "").astype(str)
         stripped = text.str.strip()
@@ -76,15 +80,20 @@ class TextQualityCheck(BaseCheck):
             weight: float,
             fix: str,
             fail_at: float = 2.0,
+            minor: bool = False,
         ) -> float:
             rate = float(mask.mean())
             if mask.any() and rate >= limit:
                 result.add_issue(
                     f"'{col}': {int(mask.sum()):,} texts ({pct(rate)}) {what}.",
                     col,
-                    CheckSeverity.FAIL if rate >= fail_at else CheckSeverity.WARN,
+                    CheckSeverity.INFO
+                    if minor
+                    else CheckSeverity.FAIL
+                    if rate >= fail_at
+                    else CheckSeverity.WARN,
                     code=code,
-                    kind="duplicate" if code == "repeated_text" else "invalid",
+                    kind=None if minor else "duplicate" if code == "repeated_text" else "invalid",
                     mask=mask.to_numpy(dtype=bool),
                     values=series,
                     penalty=0.02 + rate * weight,
@@ -132,6 +141,7 @@ class TextQualityCheck(BaseCheck):
             "repeat an earlier text",
             0.3,
             "Deduplicate before you split into train and test.",
+            minor=not trains or float(repeated.mean()) > 0.5,  # mostly repeats: a category
         )
         lengths = length[filled]
         stats = (

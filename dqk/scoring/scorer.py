@@ -4,14 +4,24 @@ from __future__ import annotations
 
 import html
 import json
+import math
 from datetime import datetime, timezone
 from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
 from pydantic import BaseModel, Field
 
-from dqk.checks.base import CheckIssue, CheckResult, CheckSeverity, Fault, pct, severity_rank
+from dqk.checks.base import (
+    CheckIssue,
+    CheckResult,
+    CheckSeverity,
+    Fault,
+    pct,
+    score_issues,
+    severity_rank,
+)
 from dqk.checks.registry import available_checks, build_checks, register_check, registry
 from dqk.core.profile import ColumnProfile, FaultMap, build_fault_map, build_profile
 from dqk.core.schema import ColumnRole
@@ -29,15 +39,11 @@ __all__ = [
     "run_all_checks",
 ]
 
-# With a failed check the data is not fit for use, whatever the average says.
-FAILED_CAP = 59.0
-
 
 class QualityScore(BaseModel):
     overall: float = Field(ge=0.0, le=100.0)
     breakdown: dict[str, float] = Field(default_factory=dict)
     severity: CheckSeverity = CheckSeverity.PASS
-    capped_from: float | None = None
 
     @property
     def grade(self) -> str:
@@ -60,6 +66,7 @@ class QualityReport(BaseModel):
     dataset_source: str
     n_rows: int
     n_cols: int
+    n_rows_affected: int = 0
     score: QualityScore
     results: list[CheckResult] = Field(default_factory=list)
     gate: GateResult = Field(default_factory=GateResult)
@@ -149,21 +156,32 @@ class QualityReport(BaseModel):
         )
 
 
-def _aggregate_score(results: list[CheckResult]) -> QualityScore:
+def _aggregate_score(results: list[CheckResult], n_cols: int = 1) -> QualityScore:
     checks = registry()
     active = [r for r in results if r.severity != CheckSeverity.SKIP]
-    weights = [getattr(checks.get(r.check_name), "weight", 1.0) for r in active]
-    total = sum(weights)
-    average = sum(r.score * w for r, w in zip(active, weights, strict=True)) / total if total else 0
-    overall = round(average * 100, 1)
+    weights = {
+        id(i): float(getattr(checks.get(r.check_name), "weight", 1.0))
+        for r in active
+        for i in r.issues
+    }
+    # One bad column out of a hundred is not as bad as one out of five.
+    width = math.sqrt(max(1.0, n_cols / 10))
+    overall = score_issues((i for r in active for i in r.issues), lambda i: weights[id(i)] / width)
     worst = max((r.severity for r in active), key=severity_rank, default=CheckSeverity.PASS)
-    capped = worst == CheckSeverity.FAIL and overall > FAILED_CAP
     return QualityScore(
-        overall=FAILED_CAP if capped else overall,
-        capped_from=overall if capped else None,
+        overall=round(overall * 100, 1) if active else 0.0,
         breakdown={r.check_name: round(r.score * 100, 1) for r in active},
         severity=worst if severity_rank(worst) else CheckSeverity.PASS,
     )
+
+
+def _rows_affected(faults: list[Fault], n_rows: int) -> int:
+    """Rows with at least one failure or warning, however many each row has."""
+    hit = np.zeros(n_rows, dtype=bool)
+    for f in faults:
+        if severity_rank(f.severity) > 0:
+            hit |= f.mask
+    return int(hit.sum())
 
 
 def _waive(results: list[CheckResult], ignore: list[str]) -> list[CheckIssue]:
@@ -178,7 +196,9 @@ def _waive(results: list[CheckResult], ignore: list[str]) -> list[CheckIssue]:
         if not hits:
             continue
         r.issues = [i for i in r.issues if i not in hits]
-        r.score = round(max(0.0, 1.0 - sum(i.penalty for i in r.issues)), 4)
+        accepted = {(i.column, i.code) for i in hits}
+        r.faults[:] = [f for f in r.faults if (f.column, f.code) not in accepted]
+        r.score = score_issues(r.issues)
         r.severity = max(
             (i.severity for i in r.issues if severity_rank(i.severity)),
             key=severity_rank,
@@ -225,12 +245,13 @@ def run_all_checks(
 
     gate = dataset.contract.gate
     waived = _waive(results, gate.ignore)
-    score = _aggregate_score(results)
+    score = _aggregate_score(results, len(dataset.columns))
     faults: list[Fault] = [f for r in results for f in r.faults]
     return QualityReport(
         dataset_source=dataset.schema.source,
         n_rows=len(dataset),
         n_cols=len(dataset.columns),
+        n_rows_affected=_rows_affected(faults, len(dataset)),
         score=score,
         results=results,
         gate=_judge(gate, score, results),
