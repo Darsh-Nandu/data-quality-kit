@@ -1,258 +1,241 @@
-"""
-Ingestion engine for DataQualityKit.
-
-Supports: CSV, JSON, JSONL, Parquet, HuggingFace Hub, SQLAlchemy, pandas/polars DataFrames.
-All sources resolve to a canonical pandas DataFrame + an inferred DatasetSchema.
-"""
+"""Loading data from files, SQL, the Hugging Face Hub or memory, and inferring its schema."""
 
 from __future__ import annotations
 
-import json
 import re
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
-from urllib.parse import urlparse
+from typing import Any
+from urllib.parse import urlsplit
 
 import numpy as np
 import pandas as pd
 
 from dqk.core.schema import ColumnDtype, ColumnMeta, ColumnRole, DatasetSchema
 
-if TYPE_CHECKING:
-    pass
 
-# Dtype inference
+class LoadError(ValueError):
+    """The data could not be read. The message is written for the person running the check."""
 
-_DTYPE_MAP: dict[str, ColumnDtype] = {
-    "int8": ColumnDtype.INTEGER,
-    "int16": ColumnDtype.INTEGER,
-    "int32": ColumnDtype.INTEGER,
-    "int64": ColumnDtype.INTEGER,
-    "uint8": ColumnDtype.INTEGER,
-    "uint16": ColumnDtype.INTEGER,
-    "uint32": ColumnDtype.INTEGER,
-    "uint64": ColumnDtype.INTEGER,
-    "float16": ColumnDtype.FLOAT,
-    "float32": ColumnDtype.FLOAT,
-    "float64": ColumnDtype.FLOAT,
-    "bool": ColumnDtype.BOOLEAN,
-    "object": ColumnDtype.STRING,
-    "string": ColumnDtype.STRING,
-    "category": ColumnDtype.CATEGORY,
-}
 
-_TIMESTAMP_NAMES = re.compile(
-    r"(date|time|timestamp|created_at|updated_at|dt|day|month|year)",
+# ---------------------------------------------------------------- schema inference
+
+# A text column counts as numeric (or dates) when at least this share of its values can be read
+# that way. The rest are then reported as invalid instead of hiding the column's real type.
+MOSTLY = 0.8
+_SAMPLE = 20_000
+
+_LABEL_NAME = re.compile(
+    r"^(labels?|target|class|y|ground_truth|outcome|churn(ed)?|(is_)?fraud|survived|species|"
+    r"diagnosis)$",
     re.IGNORECASE,
 )
-_LABEL_NAMES = re.compile(
-    r"^(label|target|class|y|output|ground_truth|answer)$",
-    re.IGNORECASE,
-)
-_ID_NAMES = re.compile(
-    r"^(id|uuid|key|index|idx|row_id|record_id)$",
-    re.IGNORECASE,
-)
-_TEXT_NAMES = re.compile(
-    r"(text|sentence|utterance|content|body|description|review|comment|message|prompt|response)",
-    re.IGNORECASE,
-)
+_ID_NAME = re.compile(r"(^|_)(id|uuid|guid|key)$|[a-z]I[dD]$")
+_DATE_LIKE = re.compile(r"^\s*(\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4})")
+_BOOL_WORDS = {"true", "false", "yes", "no", "t", "f", "y", "n"}
 
 
 def _infer_dtype(series: pd.Series) -> ColumnDtype:
-    """Map a pandas dtype + heuristics to a ColumnDtype."""
-    dtype_str = str(series.dtype)
-    if dtype_str in _DTYPE_MAP:
-        return _DTYPE_MAP[dtype_str]
-    if "datetime" in dtype_str:
+    types = pd.api.types
+    if types.is_bool_dtype(series):
+        return ColumnDtype.BOOLEAN
+    if types.is_integer_dtype(series):
+        return ColumnDtype.INTEGER
+    if types.is_float_dtype(series):
+        whole = series.dropna()
+        # pandas turns integer columns with gaps into floats
+        if series.isna().any() and len(whole) and np.isfinite(whole).all():
+            return ColumnDtype.INTEGER if (whole % 1 == 0).all() else ColumnDtype.FLOAT
+        return ColumnDtype.FLOAT
+    if types.is_datetime64_any_dtype(series):
         return ColumnDtype.DATETIME
-    # Check if object column holds lists (embedding-like)
-    if dtype_str == "object":
-        sample = series.dropna().head(10)
-        if len(sample) > 0 and all(isinstance(v, (list, np.ndarray)) for v in sample):
-            return ColumnDtype.EMBEDDING
-    return ColumnDtype.UNKNOWN
+    if isinstance(series.dtype, pd.CategoricalDtype):
+        return ColumnDtype.CATEGORY
+
+    values = series.dropna()
+    if values.empty:
+        return ColumnDtype.UNKNOWN
+    if len(values) > _SAMPLE:
+        values = values.sample(_SAMPLE, random_state=0)
+    if all(isinstance(v, (list, tuple, np.ndarray)) for v in values.head(20)):
+        return ColumnDtype.EMBEDDING
+
+    text = values.astype(str).str.strip()
+    if text.str.lower().isin(_BOOL_WORDS).mean() >= MOSTLY:
+        return ColumnDtype.BOOLEAN
+    numbers = pd.to_numeric(text, errors="coerce")
+    if numbers.notna().mean() >= MOSTLY:
+        if text.str.match(r"0\d").mean() > 0.01:  # zip codes and phone numbers are not quantities
+            return ColumnDtype.STRING
+        found = numbers.dropna()
+        return ColumnDtype.INTEGER if (found % 1 == 0).all() else ColumnDtype.FLOAT
+    if text.str.match(_DATE_LIKE).mean() >= MOSTLY:
+        return ColumnDtype.DATETIME
+    return ColumnDtype.STRING
 
 
-def _infer_role(col: str, dtype: ColumnDtype) -> ColumnRole:
-    """Guess the semantic role of a column from its name and dtype."""
-    if _ID_NAMES.match(col):
-        return ColumnRole.ID
-    if _LABEL_NAMES.match(col):
+def _infer_role(series: pd.Series, dtype: ColumnDtype, n_unique: int | None) -> ColumnRole:
+    name = str(series.name)
+    present = int(series.notna().sum())
+    distinct = (n_unique or 0) / present if present else 0.0
+
+    if _LABEL_NAME.match(name) and (distinct < 0.5 or present < 20):
         return ColumnRole.LABEL
-    if _TIMESTAMP_NAMES.search(col) or dtype == ColumnDtype.DATETIME:
+    # A column such as product_id repeats by design in an orders table, so a name is not enough.
+    if _ID_NAME.search(name) and (distinct >= 0.9 or name.lower() == "id"):
+        return ColumnRole.ID
+    if dtype == ColumnDtype.DATETIME:
         return ColumnRole.TIMESTAMP
-    if _TEXT_NAMES.search(col) and dtype in (ColumnDtype.STRING, ColumnDtype.UNKNOWN):
-        return ColumnRole.TEXT
-    if dtype in (ColumnDtype.INTEGER, ColumnDtype.FLOAT, ColumnDtype.CATEGORY):
-        return ColumnRole.FEATURE
-    return ColumnRole.UNKNOWN
+    if dtype == ColumnDtype.STRING:
+        sample = series.dropna().astype(str).head(1000)
+        words = float(sample.str.split().str.len().mean()) if len(sample) else 0.0
+        if words >= 5:
+            return ColumnRole.TEXT
+        if distinct >= 0.99 and present > 50 and words < 1.5:
+            return ColumnRole.ID
+    if dtype in (ColumnDtype.UNKNOWN, ColumnDtype.EMBEDDING):
+        return ColumnRole.UNKNOWN
+    return ColumnRole.FEATURE
 
 
-def _build_column_meta(series: pd.Series, n_rows: int) -> ColumnMeta:
+def _build_column_meta(series: pd.Series) -> ColumnMeta:
     dtype = _infer_dtype(series)
-    role = _infer_role(series.name, dtype)
-    n_missing = int(series.isna().sum())
     try:
-        n_unique = int(series.nunique(dropna=True))
-    except TypeError:
+        n_unique: int | None = int(series.nunique(dropna=True))
+    except TypeError:  # lists and arrays cannot be counted
         n_unique = None
-
-    sample = series.dropna().head(5).tolist()
-    # Keep samples JSON-serialisable
-    safe_sample: list[Any] = []
-    for v in sample:
-        try:
-            json.dumps(v)
-            safe_sample.append(v)
-        except (TypeError, ValueError):
-            safe_sample.append(str(v))
-
+    n_missing = int(series.isna().sum())
     return ColumnMeta(
         name=str(series.name),
         dtype=dtype,
-        role=role,
+        role=_infer_role(series, dtype, n_unique),
         nullable=n_missing > 0,
         n_unique=n_unique,
         n_missing=n_missing,
-        sample_values=safe_sample,
-        extra={"n_rows": n_rows},
     )
 
 
 def infer_schema(df: pd.DataFrame, source: str = "unknown", fmt: str = "unknown") -> DatasetSchema:
-    """Build a DatasetSchema from a pandas DataFrame."""
-    n_rows, n_cols = df.shape
-    columns = [_build_column_meta(df[col], n_rows) for col in df.columns]
     return DatasetSchema(
-        n_rows=n_rows,
-        n_cols=n_cols,
-        columns=columns,
+        n_rows=len(df),
+        n_cols=df.shape[1],
+        columns=[_build_column_meta(df[c]) for c in df.columns],
         source=source,
         format=fmt,
     )
 
 
-# Format loaders
+# ---------------------------------------------------------------- reading
+
+_SUFFIXES = {
+    ".csv": "csv",
+    ".tsv": "tsv",
+    ".txt": "csv",
+    ".json": "json",
+    ".jsonl": "json",
+    ".ndjson": "json",
+    ".parquet": "parquet",
+    ".pq": "parquet",
+}
 
 
-def _load_csv(path: str | Path, **kwargs: Any) -> pd.DataFrame:
-    return pd.read_csv(path, **kwargs)
+def _need(extra: str, what: str) -> LoadError:
+    return LoadError(f"{what} needs an extra: pip install 'dataqualitykit[{extra}]'")
 
 
-def _load_json(path: str | Path, **kwargs: Any) -> pd.DataFrame:
-    path = Path(path)
-    # JSONL vs JSON array
-    with path.open() as f:
-        first = f.read(1)
-    if first == "[":
-        return pd.read_json(path, **kwargs)
-    return pd.read_json(path, lines=True, **kwargs)
+def _read_json(path: Any, **kwargs: Any) -> pd.DataFrame:
+    text = path.read() if hasattr(path, "read") else Path(path).read_bytes()
+    if isinstance(text, bytes):
+        text = text.decode("utf-8-sig")
+    from io import StringIO
+
+    lines = not text.lstrip().startswith("[")
+    return pd.read_json(StringIO(text), lines=lines, **kwargs)
 
 
-def _load_parquet(path: str | Path, **kwargs: Any) -> pd.DataFrame:
-    return pd.read_parquet(path, **kwargs)
-
-
-def _load_huggingface(dataset_id: str, split: str = "train", **kwargs: Any) -> pd.DataFrame:
+def _read_huggingface(dataset_id: str, split: str, **kwargs: Any) -> pd.DataFrame:
     try:
         from datasets import load_dataset
     except ImportError as e:
-        raise ImportError(
-            "Install the 'datasets' package to load from HuggingFace Hub: pip install datasets"
-        ) from e
-    ds = load_dataset(dataset_id, split=split, **kwargs)
-    return ds.to_pandas()
+        raise _need("hf", "Loading from the Hugging Face Hub") from e
+    frame: pd.DataFrame = load_dataset(dataset_id, split=split, **kwargs).to_pandas()
+    return frame
 
 
-def _load_sql(connection_string: str, query: str, **kwargs: Any) -> pd.DataFrame:
+def _read_sql(url: str, query: str, **kwargs: Any) -> pd.DataFrame:
     try:
         from sqlalchemy import create_engine, text
     except ImportError as e:
-        raise ImportError("Install sqlalchemy to load from SQL: pip install sqlalchemy") from e
-    engine = create_engine(connection_string)
-    with engine.connect() as conn:
-        return pd.read_sql(text(query), conn, **kwargs)
-
-
-def _load_polars(path_or_df: Any, **kwargs: Any) -> pd.DataFrame:
-    """Accept a polars DataFrame or path and convert to pandas."""
+        raise _need("sql", "Reading from a database") from e
+    engine = create_engine(url)
     try:
-        import polars as pl
+        with engine.connect() as conn:
+            return pd.read_sql(text(query), conn, **kwargs)
+    finally:
+        engine.dispose()
+
+
+def guess_format(source: str) -> str:
+    """Work out the format from a path or URL."""
+    if source.startswith("hf://"):
+        return "hf"
+    if "://" in source and not source.startswith(("http://", "https://", "file://", "s3://")):
+        return "sql"
+    name = urlsplit(source).path if "://" in source else source
+    for suffix in reversed(Path(name).suffixes):  # handles names like data.csv.gz
+        if suffix.lower() in _SUFFIXES:
+            return _SUFFIXES[suffix.lower()]
+    raise LoadError(
+        f"Cannot tell what format '{source}' is. Pass --format csv, json, parquet, sql or hf."
+    )
+
+
+def read(source: Any, fmt: str, **kwargs: Any) -> pd.DataFrame:
+    """Read a path or an open binary file, turning parser errors into clear messages."""
+    try:
+        if fmt == "csv":
+            return pd.read_csv(source, low_memory=False, **kwargs)
+        if fmt == "tsv":
+            return pd.read_csv(source, sep="\t", low_memory=False, **kwargs)
+        if fmt in ("json", "jsonl"):
+            return _read_json(source, **kwargs)
+        if fmt in ("parquet", "pq"):
+            return pd.read_parquet(source, **kwargs)
+    except FileNotFoundError as e:
+        raise LoadError(f"File not found: {source}") from e
+    except IsADirectoryError as e:
+        raise LoadError(f"'{source}' is a folder, not a file.") from e
+    except pd.errors.EmptyDataError as e:
+        raise LoadError("The file is empty.") from e
     except ImportError as e:
-        raise ImportError("Install polars: pip install polars") from e
-
-    if isinstance(path_or_df, pl.DataFrame):
-        return path_or_df.to_pandas()
-    # polars can read CSV/Parquet too
-    suffix = Path(str(path_or_df)).suffix.lower()
-    if suffix == ".csv":
-        return pl.read_csv(path_or_df, **kwargs).to_pandas()
-    if suffix in (".parquet", ".pq"):
-        return pl.read_parquet(path_or_df, **kwargs).to_pandas()
-    raise ValueError(f"Unsupported polars path type: {suffix}")
-
-
-# Public loader entry-point
+        raise _need("parquet", "Reading Parquet") from e
+    except UnicodeDecodeError as e:
+        raise LoadError("The file is not UTF-8. Try passing encoding='latin-1'.") from e
+    except (pd.errors.ParserError, ValueError, OSError) as e:
+        raise LoadError(f"Could not read this as {fmt}: {e}") from e
+    raise LoadError(f"Unsupported format '{fmt}'. Use csv, tsv, json, parquet, sql or hf.")
 
 
 def load(
-    source: str | Path | pd.DataFrame | Any,
+    source: Any,
     *,
     format: str | None = None,
     split: str = "train",
     sql_query: str = "SELECT * FROM data",
     **kwargs: Any,
 ) -> tuple[pd.DataFrame, str, str]:
-
-    # pandas DataFrame passthrough
+    """Return ``(dataframe, label, format)`` for any supported source."""
     if isinstance(source, pd.DataFrame):
         return source, "dataframe", "dataframe"
+    if type(source).__module__.startswith("polars"):
+        return source.to_pandas(), "polars_dataframe", "polars"
 
-    # polars DataFrame passthrough
-    try:
-        import polars as pl
-
-        if isinstance(source, pl.DataFrame):
-            return _load_polars(source), "polars_dataframe", "polars"
-    except ImportError:
-        pass
-
-    source_str = str(source)
-
-    # infer format
-    if format is None:
-        path = Path(source_str)
-        if source_str.startswith("sql://") or source_str.startswith("postgresql://"):
-            format = "sql"
-        elif path.suffix.lower() == ".csv":
-            format = "csv"
-        elif path.suffix.lower() in (".json", ".jsonl"):
-            format = "json"
-        elif path.suffix.lower() in (".parquet", ".pq"):
-            format = "parquet"
-        elif not path.exists():
-            # Assume HuggingFace dataset ID (e.g. "imdb", "squad")
-            format = "hf"
-        else:
-            raise ValueError(
-                f"Cannot infer format from source '{source_str}'. Pass format= explicitly."
-            )
-
-    fmt = format.lower()
-
-    if fmt == "csv":
-        df = _load_csv(source_str, **kwargs)
-    elif fmt in ("json", "jsonl"):
-        df = _load_json(source_str, **kwargs)
-    elif fmt in ("parquet", "pq"):
-        df = _load_parquet(source_str, **kwargs)
-    elif fmt == "hf":
-        df = _load_huggingface(source_str, split=split, **kwargs)
-    elif fmt == "sql":
-        df = _load_sql(source_str, sql_query, **kwargs)
-    else:
-        raise ValueError(f"Unsupported format: '{fmt}'")
-
-    label = urlparse(source_str).path if fmt == "sql" else source_str
-    return df, label, fmt
+    text = str(source)
+    fmt = (format or guess_format(text)).lower()
+    if fmt == "hf":
+        name = text.removeprefix("hf://")
+        return _read_huggingface(name, split, **kwargs), name, "hf"
+    if fmt == "sql":
+        parts = urlsplit(text)  # never keep the username or password
+        label = f"{parts.scheme}://{parts.hostname or ''}{parts.path}"
+        return _read_sql(text, sql_query, **kwargs), label, "sql"
+    return read(text, fmt, **kwargs), text, fmt

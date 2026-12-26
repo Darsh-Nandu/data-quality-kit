@@ -1,166 +1,234 @@
-"""Validity check: schema conformance, type correctness, range/regex guards."""
+"""Validity: does each value fit the type, range, pattern and vocabulary of its column?"""
 
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+import numpy as np
 import pandas as pd
 
-from dqk.checks.base import BaseCheck, CheckResult, CheckSeverity
-from dqk.core.schema import ColumnDtype
+from dqk.checks.base import BaseCheck, BoolMask, CheckResult, CheckSeverity, as_mask, pct
+from dqk.core.schema import ColumnDtype, ColumnRole
+
+if TYPE_CHECKING:
+    from dqk.core.dataset import DQKDataset
+
+_TYPE_WORD = {
+    ColumnDtype.INTEGER: "a number",
+    ColumnDtype.FLOAT: "a number",
+    ColumnDtype.DATETIME: "a date",
+    ColumnDtype.BOOLEAN: "true or false",
+}
 
 
 class ValidityCheck(BaseCheck):
     name = "validity"
-    description = "Schema/type conformance, range guards, regex patterns, constant columns"
+    description = "Types, ranges, patterns, allowed values and inconsistent spellings"
     weight = 1.2
 
     def __init__(
         self,
-        range_guards: dict[str, tuple[float, float]] | None = None,
+        range_guards: dict[str, tuple[float | None, float | None]] | None = None,
         regex_guards: dict[str, str] | None = None,
+        allowed_values: dict[str, list[Any]] | None = None,
+        required_columns: list[str] | None = None,
         fail_threshold: float = 0.01,
-        warn_threshold: float = 0.001,
+        warn_threshold: float = 0.0,
     ) -> None:
         """
-        Arguments:
-        range_guards: ``{col_name: (min_val, max_val)}`` — rows outside this range are violations.
-        regex_guards: ``{col_name: pattern}`` — non-null rows not matching
-        the pattern are violations.
-        fail_threshold: Violation rate above which a FAIL issue is raised.
-        warn_threshold: Violation rate above which a WARN issue is raised.
+        range_guards: ``{column: (min, max)}``; either side may be None.
+        regex_guards: ``{column: pattern}``; the whole value has to match.
+        allowed_values: ``{column: [values]}``.
+        required_columns: columns that must exist.
+        fail_threshold: share of bad rows at which a warning becomes a failure.
         """
         self.range_guards = range_guards or {}
         self.regex_guards = regex_guards or {}
+        self.allowed_values = allowed_values or {}
+        self.required_columns = required_columns or []
         self.fail_threshold = fail_threshold
         self.warn_threshold = warn_threshold
 
-    def run(self, dataset: Any) -> CheckResult:  # noqa: ANN401
-        df: pd.DataFrame = dataset.df
+    def run(self, dataset: DQKDataset) -> CheckResult:
+        df = dataset.df
+        if len(df) == 0:
+            return self._no_rows()
         result = self._empty_result()
-        n_rows = len(df)
-        if n_rows == 0:
-            result.score = 0.0
-            result.severity = CheckSeverity.FAIL
-            result.add_issue("Dataset is empty.", severity=CheckSeverity.FAIL)
-            return result
+        rates: dict[str, dict[str, float]] = {"type": {}, "range": {}, "pattern": {}, "allowed": {}}
+        constant: list[str] = []
 
-        type_violation_rates: dict[str, float] = {}
-        range_violation_rates: dict[str, float] = {}
-        regex_violation_rates: dict[str, float] = {}
-        constant_cols: list[str] = []
-        total_violation_weight = 0.0
+        for col in self.required_columns:
+            if col not in df.columns:
+                result.add_issue(
+                    f"Required column '{col}' is not in the data.",
+                    col,
+                    CheckSeverity.FAIL,
+                    code="missing_column",
+                    penalty=0.3,
+                    fix="Check for a rename upstream, or remove it from the contract.",
+                )
 
-        # per-column checks
-        for col_meta in dataset.schema.columns:
-            col = col_meta.name
+        for meta in dataset.schema.columns:
+            col = meta.name
             series = df[col]
+            present = as_mask(series.notna())
+            numeric = meta.dtype in (ColumnDtype.INTEGER, ColumnDtype.FLOAT)
 
-            # 1. Type conformance
-            vrate = self._type_violation_rate(series, col_meta.dtype)
-            type_violation_rates[col] = round(vrate, 4)
-            if vrate >= self.fail_threshold:
-                result.add_issue(
-                    f"Column '{col}' has {vrate:.1%} type-invalid values"
-                    f" (expected {col_meta.dtype.value}).",
-                    column=col,
-                    severity=CheckSeverity.FAIL,
-                    violation_rate=vrate,
-                )
-                total_violation_weight += vrate
-            elif vrate >= self.warn_threshold:
-                result.add_issue(
-                    f"Column '{col}' has {vrate:.1%} type-invalid values.",
-                    column=col,
-                    severity=CheckSeverity.WARN,
-                    violation_rate=vrate,
-                )
-                total_violation_weight += vrate * 0.5
+            wrong = self._wrong_type(dataset, col, meta.dtype) & present
+            rates["type"][col] = self._report(
+                result,
+                wrong,
+                series,
+                col,
+                "wrong_type",
+                f"is not {_TYPE_WORD.get(meta.dtype, meta.dtype.value)}",
+                "Correct these at the source or convert them to nulls. One bad value makes "
+                "pandas read the whole column as text.",
+            )
 
-            # 2. Constant columns
-            if col_meta.n_unique == 1:
-                constant_cols.append(col)
-                result.add_issue(
-                    f"Column '{col}' has only one unique value — likely uninformative.",
-                    column=col,
-                    severity=CheckSeverity.WARN,
-                )
-
-            # 3. Range guards
             if col in self.range_guards:
                 lo, hi = self.range_guards[col]
-                numeric = pd.to_numeric(series, errors="coerce")
-                out_of_range = ((numeric < lo) | (numeric > hi)).sum()
-                rrate = int(out_of_range) / n_rows
-                range_violation_rates[col] = round(rrate, 4)
-                if rrate >= self.fail_threshold:
-                    result.add_issue(
-                        f"Column '{col}' has {rrate:.1%} values outside [{lo}, {hi}].",
-                        column=col,
-                        severity=CheckSeverity.FAIL,
-                        violation_rate=rrate,
-                        range=(lo, hi),
-                    )
-                    total_violation_weight += rrate
-                elif rrate >= self.warn_threshold:
-                    result.add_issue(
-                        f"Column '{col}' has {rrate:.1%} values outside [{lo}, {hi}].",
-                        column=col,
-                        severity=CheckSeverity.WARN,
-                        violation_rate=rrate,
-                    )
+                values = dataset.numeric(col)
+                bad = np.zeros(len(df), dtype=bool)
+                if lo is not None:
+                    bad |= as_mask(values < lo)
+                if hi is not None:
+                    bad |= as_mask(values > hi)
+                bad &= ~dataset.placeholder_mask(col)
+                span = f"{'-∞' if lo is None else f'{lo:g}'} to {'∞' if hi is None else f'{hi:g}'}"
+                rates["range"][col] = self._report(
+                    result,
+                    bad,
+                    series,
+                    col,
+                    "out_of_range",
+                    f"is outside {span}",
+                    "Look for unit mix-ups and typing errors, then clip, correct or drop.",
+                )
 
-            # 4. Regex guards
             if col in self.regex_guards:
-                pattern = self.regex_guards[col]
-                compiled = re.compile(pattern)
-                non_null = series.dropna().astype(str)
-                n_mismatch = int((~non_null.str.match(compiled)).sum())
-                rxrate = n_mismatch / n_rows
-                regex_violation_rates[col] = round(rxrate, 4)
-                if rxrate >= self.fail_threshold:
-                    result.add_issue(
-                        f"Column '{col}' has {rxrate:.1%} values not matching pattern '{pattern}'.",
-                        column=col,
-                        severity=CheckSeverity.FAIL,
-                        violation_rate=rxrate,
-                    )
-                    total_violation_weight += rxrate
-                elif rxrate >= self.warn_threshold:
-                    result.add_issue(
-                        f"Column '{col}' has {rxrate:.1%} values not matching pattern '{pattern}'.",
-                        column=col,
-                        severity=CheckSeverity.WARN,
-                    )
+                pattern = re.compile(self.regex_guards[col])
+                bad = ~as_mask(series.astype(str).str.fullmatch(pattern)) & present
+                rates["pattern"][col] = self._report(
+                    result,
+                    bad,
+                    series,
+                    col,
+                    "pattern_mismatch",
+                    f"does not match {pattern.pattern}",
+                    "Normalise the format when the data is collected.",
+                )
 
-        score = max(0.0, 1.0 - min(total_violation_weight, 1.0))
-        result.score = round(score, 4)
-        result.metrics = {
-            "type_violation_rates": type_violation_rates,
-            "range_violation_rates": range_violation_rates,
-            "regex_violation_rates": regex_violation_rates,
-            "constant_cols": constant_cols,
-        }
+            if col in self.allowed_values:
+                allowed = self.allowed_values[col]
+                source = dataset.numeric(col) if numeric else series.astype(str)
+                options = allowed if numeric else [str(a) for a in allowed]
+                bad = ~as_mask(source.isin(options)) & present & ~wrong
+                rates["allowed"][col] = self._report(
+                    result,
+                    bad,
+                    series,
+                    col,
+                    "unexpected_value",
+                    "is not one of the allowed values",
+                    "Map it to an allowed value, or add it to the contract if it is legitimate.",
+                )
+            elif meta.role in (ColumnRole.FEATURE, ColumnRole.LABEL) and not numeric:
+                self._spelling(result, series, col)
+
+            if meta.n_unique == 1 and present.all() and len(df) > 1:
+                constant.append(col)
+                result.add_issue(
+                    f"'{col}' has the same value in every row, so it carries no information.",
+                    col,
+                    CheckSeverity.WARN,
+                    code="constant_column",
+                    penalty=0.02,
+                    fix="Drop it before training, or check whether a filter removed the variety.",
+                )
+
+        result.metrics = {f"{k}_violation_rates": v for k, v in rates.items()}
+        result.metrics["constant_cols"] = constant
         return result
 
-    @staticmethod
-    def _type_violation_rate(series: pd.Series, expected: ColumnDtype) -> float:
-        """Return the fraction of non-null values that violate the expected type."""
-        non_null = series.dropna()
-        n = len(non_null)
-        if n == 0:
-            return 0.0
-
-        if expected == ColumnDtype.INTEGER or expected == ColumnDtype.FLOAT:
-            violations = pd.to_numeric(non_null, errors="coerce").isna().sum()
-        elif expected == ColumnDtype.BOOLEAN:
-            violations = int(
-                (~non_null.astype(str).str.lower().isin({"true", "false", "1", "0"})).sum()
-            )
-        elif expected == ColumnDtype.DATETIME:
-            violations = int(pd.to_datetime(non_null, errors="coerce").isna().sum())
+    def _report(
+        self,
+        result: CheckResult,
+        bad: BoolMask,
+        series: pd.Series,
+        col: str,
+        code: str,
+        problem: str,
+        fix: str,
+    ) -> float:
+        rate = float(bad.mean())
+        if not bad.any() or rate < self.warn_threshold:
+            return round(rate, 4)
+        failed = rate >= self.fail_threshold
+        n = int(bad.sum())
+        example = _quote(series.iloc[int(np.argmax(bad))])
+        if n == 1:
+            message = f"'{col}': 1 value {problem}: {example}."
         else:
-            return 0.0  # STRING / UNKNOWN / CATEGORY - no type check
+            plural = problem.replace("is ", "are ", 1).replace("does ", "do ", 1)
+            message = f"'{col}': {n:,} values ({pct(rate)}) {plural}, such as {example}."
+        result.add_issue(
+            message,
+            col,
+            CheckSeverity.FAIL if failed else CheckSeverity.WARN,
+            code=code,
+            kind="invalid",
+            mask=bad,
+            values=series,
+            penalty=(0.05 if failed else 0.02) + rate,
+            fix=fix,
+        )
+        return round(rate, 4)
 
-        return float(violations / len(series))  # relative to total rows (incl. nulls)
+    @staticmethod
+    def _wrong_type(dataset: DQKDataset, col: str, dtype: ColumnDtype) -> BoolMask:
+        """Rows whose value cannot be read as the column's expected type."""
+        if dtype in (ColumnDtype.INTEGER, ColumnDtype.FLOAT):
+            return as_mask(dataset.numeric(col).isna())
+        if dtype == ColumnDtype.DATETIME:
+            return as_mask(dataset.dates(col).isna())
+        if dtype == ColumnDtype.BOOLEAN:
+            text = dataset.df[col].astype(str).str.strip().str.lower()
+            words = {"true", "false", "1", "0", "1.0", "0.0", "yes", "no", "t", "f", "y", "n"}
+            return ~as_mask(text.isin(words))
+        return np.zeros(len(dataset.df), dtype=bool)
+
+    @staticmethod
+    def _spelling(result: CheckResult, series: pd.Series, col: str) -> None:
+        """Find categories that differ only by case or spacing, such as 'Delhi' and 'delhi '."""
+        counts = series.dropna().astype(str).value_counts()
+        if not 1 < len(counts) <= 1000:
+            return
+        groups: dict[str, list[str]] = {}
+        for value in counts.index:  # most common first, so each group leads with its main spelling
+            groups.setdefault(re.sub(r"[\s_-]+", " ", value).strip().casefold(), []).append(value)
+        variants = {v: g[0] for g in groups.values() if len(g) > 1 for v in g[1:]}
+        if not variants:
+            return
+        mask = as_mask(series.astype(str).isin(variants))
+        odd, main = next(iter(variants.items()))
+        result.add_issue(
+            f"'{col}' spells the same category in different ways, such as {odd!r} and {main!r}.",
+            col,
+            CheckSeverity.WARN,
+            code="inconsistent_spelling",
+            kind="invalid",
+            mask=mask,
+            values=series,
+            penalty=0.02 + float(mask.mean()),
+            fix="Trim spaces and use one letter case. Otherwise a model sees separate categories.",
+            variants=dict(list(variants.items())[:20]),
+        )
+
+
+def _quote(value: object) -> str:
+    """Numbers as they are, everything else in quotes so that stray spaces show."""
+    if isinstance(value, (int, float, np.number)) and not isinstance(value, bool):
+        return f"{value:,.10g}"
+    return repr(str(value)[:40])

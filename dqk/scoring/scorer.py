@@ -1,61 +1,86 @@
-"""
-Scoring engine and QualityReport for DataQualityKit.
-
-Aggregates CheckResult objects into a single weighted quality score
-and provides a rich interactive Plotly HTML report.
-"""
+"""Running checks, scoring them and deciding whether the data passes."""
 
 from __future__ import annotations
 
+import html
 import json
+from datetime import datetime, timezone
+from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field
 
-from dqk.checks.base import BaseCheck, CheckResult, CheckSeverity
+from dqk.checks.base import CheckIssue, CheckResult, CheckSeverity, Fault, pct, severity_rank
+from dqk.checks.registry import available_checks, build_checks, register_check, registry
+from dqk.core.profile import ColumnProfile, FaultMap, build_fault_map, build_profile
+from dqk.core.schema import ColumnRole
 
 if TYPE_CHECKING:
+    from dqk.core.contract import Gate
     from dqk.core.dataset import DQKDataset
 
+__all__ = [
+    "GateResult",
+    "QualityReport",
+    "QualityScore",
+    "available_checks",
+    "register_check",
+    "run_all_checks",
+]
 
-# Score model
+# With a failed check the data is not fit for use, whatever the average says.
+FAILED_CAP = 59.0
+
+
 class QualityScore(BaseModel):
-    """Aggregated quality score (0–100)."""
-
     overall: float = Field(ge=0.0, le=100.0)
     breakdown: dict[str, float] = Field(default_factory=dict)
     severity: CheckSeverity = CheckSeverity.PASS
+    capped_from: float | None = None
 
     @property
     def grade(self) -> str:
-        if self.overall >= 90:
-            return "A"
-        if self.overall >= 75:
-            return "B"
-        if self.overall >= 60:
-            return "C"
-        if self.overall >= 40:
-            return "D"
+        for limit, letter in ((90, "A"), (75, "B"), (60, "C"), (40, "D")):
+            if self.overall >= limit:
+                return letter
         return "F"
 
 
-# Report model
+class GateResult(BaseModel):
+    """Whether the data may move on, and why not."""
+
+    passed: bool = True
+    reasons: list[str] = Field(default_factory=list)
+
+
 class QualityReport(BaseModel):
-    """Full quality report returned by DQKDataset.run_checks()."""
+    """Everything one run found."""
 
     dataset_source: str
     n_rows: int
     n_cols: int
     score: QualityScore
     results: list[CheckResult] = Field(default_factory=list)
+    gate: GateResult = Field(default_factory=GateResult)
+    waived: list[CheckIssue] = Field(default_factory=list)
+    profile: list[ColumnProfile] = Field(default_factory=list)
+    fault_map: FaultMap | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
-
-    model_config = {"arbitrary_types_allowed": True}
 
     @property
     def passed(self) -> bool:
-        return self.score.severity != CheckSeverity.FAIL
+        return self.gate.passed
+
+    @property
+    def issues(self) -> list[CheckIssue]:
+        """Every issue, most serious first."""
+        order = sorted(
+            (i for r in self.results for i in r.issues),
+            key=lambda i: (severity_rank(i.severity), i.severity != CheckSeverity.INFO, i.penalty),
+            reverse=True,
+        )
+        return order
 
     @property
     def n_issues(self) -> int:
@@ -67,450 +92,155 @@ class QualityReport(BaseModel):
     def warned_checks(self) -> list[CheckResult]:
         return [r for r in self.results if r.severity == CheckSeverity.WARN]
 
-    def to_dict(self) -> dict[str, Any]:
-        return self.model_dump()
+    def without_samples(self) -> QualityReport:
+        """A copy with no cell values, for sharing reports about sensitive data."""
+        copy = self.model_copy(deep=True)
+        for issue in [*(i for r in copy.results for i in r.issues), *copy.waived]:
+            # Messages quote values, so write a plain one from the parts that never do.
+            where = f"'{issue.column}'" if issue.column else "Whole data"
+            size = f" in {issue.count:,} rows ({pct(issue.rate or 0)})" if issue.count else ""
+            issue.message = f"{where}: {issue.code.replace('_', ' ')}{size}."
+            issue.samples = []
+            issue.extra = {}
+        for p in copy.profile:
+            p.top_values = None
+            p.histogram = None  # its ends are the lowest and highest value
+            p.stats = {k: v for k, v in p.stats.items() if k not in ("min", "max")}
+        for r in copy.results:
+            r.metrics = {}
+        copy.metadata["samples_removed"] = True
+        return copy
 
-    def to_json(self, indent: int = 2) -> str:
-        return json.dumps(self.model_dump(), indent=indent, default=str)
+    def to_dict(self) -> dict[str, Any]:
+        data = self.model_dump(mode="json")
+        data["score"]["grade"] = self.score.grade
+        return data
+
+    def to_json(self, indent: int | None = 2) -> str:
+        return json.dumps(self.to_dict(), indent=indent, default=str, ensure_ascii=False)
 
     def save_json(self, path: str | Path) -> None:
-        Path(path).write_text(self.to_json())
+        Path(path).write_text(self.to_json(), encoding="utf-8")
 
     def save(self, path: str | Path) -> None:
-        """
-        Save the report. Format is inferred from the file extension:
-        ``.html`` → interactive Plotly dashboard, ``.json`` → JSON.
-        """
-        path = Path(path)
-        if path.suffix == ".json":
-            self.save_json(path)
-        else:
-            self._save_html(path)
+        """Save as a self-contained web page (.html), JSON (.json) or Markdown (.md)."""
+        from dqk.report import render_html, render_markdown
 
-    def _save_html(self, path: Path) -> None:
-        html = _build_plotly_html(self)
-        path.write_text(html, encoding="utf-8")
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        kind = path.suffix.lower()
+        if kind == ".json":
+            self.save_json(path)
+        elif kind == ".md":
+            path.write_text(render_markdown(self), encoding="utf-8")
+        elif kind in (".html", ".htm"):
+            path.write_text(render_html(report=self.to_dict()), encoding="utf-8")
+        else:
+            raise ValueError(f"Cannot save a report as '{path.name}'. Use .html, .json or .md.")
 
     def _repr_html_(self) -> str:
-        grade_color = {
-            "A": "#22c55e", "B": "#84cc16", "C": "#f59e0b",
-            "D": "#f97316", "F": "#ef4444",
-        }
-        color = grade_color.get(self.score.grade, "#888")
-        rows = "".join(
-            f"<tr>"
-            f"<td>{r.check_name}</td>"
-            f"<td>{r.score:.2f}</td>"
-            f"<td>{r.severity.value}</td>"
-            f"<td>{r.n_issues}</td>"
-            f"</tr>"
-            for r in self.results
+        items = "".join(
+            f"<li><b>{i.severity.value}</b> {html.escape(i.message)}</li>" for i in self.issues[:20]
         )
-        return f"""
-        <div style="font-family: monospace; font-size: 13px;">
-          <b>QualityReport</b> — {self.dataset_source}
-          &nbsp;|&nbsp; {self.n_rows:,} rows × {self.n_cols} cols
-          &nbsp;|&nbsp; Score: <span style="color:{color}; font-size:18px; font-weight:bold;">
-            {self.score.overall:.1f}/100 ({self.score.grade})</span>
-          <br/><br/>
-          <table border="1" cellpadding="4" cellspacing="0" style="border-collapse:collapse">
-            <thead>
-              <tr style="background:#f5f5f5">
-                <th>check</th><th>score</th><th>severity</th><th># issues</th>
-              </tr>
-            </thead>
-            <tbody>{rows}</tbody>
-          </table>
-        </div>
-        """
-
-
-# Plotly HTML dashboard
-
-def _build_plotly_html(report: QualityReport) -> str:
-    """Build a standalone interactive HTML dashboard using Plotly."""
-    try:
-        import plotly.graph_objects as go
-        import plotly.io as pio
-    except ImportError:
-        # Fallback to plain HTML if plotly not installed
-        return _build_fallback_html(report)
-
-    grade_colors = {"A": "#22c55e", "B": "#84cc16", "C": "#f59e0b", "D": "#f97316", "F": "#ef4444"}
-    sev_colors = {"pass": "#22c55e", "warn": "#f59e0b", "fail": "#ef4444", "skip": "#94a3b8"}
-    grade_color = grade_colors.get(report.score.grade, "#888")
-
-    # Figure 1: Radial gauge for overall score
-    fig_gauge = go.Figure(go.Indicator(
-        mode="gauge+number+delta",
-        value=report.score.overall,
-        number={"suffix": "/100", "font": {"size": 36, "color": grade_color}},
-        gauge={
-            "axis": {"range": [0, 100], "tickwidth": 1},
-            "bar": {"color": grade_color, "thickness": 0.3},
-            "steps": [
-                {"range": [0, 40], "color": "#fee2e2"},
-                {"range": [40, 60], "color": "#fef3c7"},
-                {"range": [60, 75], "color": "#fef9c3"},
-                {"range": [75, 90], "color": "#dcfce7"},
-                {"range": [90, 100], "color": "#bbf7d0"},
-            ],
-            "threshold": {
-                "line": {"color": grade_color, "width": 4},
-                "thickness": 0.8,
-                "value": report.score.overall,
-            },
-        },
-        title={"text": f"Overall Quality Grade: <b>{report.score.grade}</b>", "font": {"size": 18}},
-    ))
-    fig_gauge.update_layout(height=280, margin=dict(t=40, b=0, l=40, r=40))
-
-    # Figure 2: Per-check bar chart
-    active_results = [r for r in report.results if r.severity != CheckSeverity.SKIP]
-    check_names = [r.check_name.replace("_", " ").title() for r in active_results]
-    check_scores = [r.score * 100 for r in active_results]
-    bar_colors = [sev_colors.get(r.severity.value, "#888") for r in active_results]
-
-    fig_bars = go.Figure(go.Bar(
-        x=check_scores,
-        y=check_names,
-        orientation="h",
-        marker_color=bar_colors,
-        text=[f"{s:.1f}" for s in check_scores],
-        textposition="outside",
-    ))
-    fig_bars.update_layout(
-        title="Check Scores (0–100)",
-        xaxis=dict(range=[0, 110], title="Score"),
-        yaxis=dict(autorange="reversed"),
-        height=max(200, len(active_results) * 50 + 80),
-        margin=dict(t=50, b=40, l=160, r=60),
-    )
-    fig_bars.add_vline(x=75, line_dash="dash", line_color="#6b7280", annotation_text="B threshold")
-
-    # Figure 3: Issue breakdown donut
-    fail_count = sum(
-        1 for r in report.results for i in r.issues if i.severity == CheckSeverity.FAIL
-    )
-    warn_count = sum(
-        1 for r in report.results for i in r.issues if i.severity == CheckSeverity.WARN
-    )
-    pass_count = max(
-        0, len(report.results) - len(report.failed_checks()) - len(report.warned_checks())
-    )
-
-    if report.n_issues > 0:
-        fig_donut = go.Figure(go.Pie(
-            labels=["FAIL", "WARN", "PASS"],
-            values=[fail_count, warn_count, pass_count],
-            hole=0.55,
-            marker_colors=["#ef4444", "#f59e0b", "#22c55e"],
-        ))
-        fig_donut.update_layout(
-            title="Issue Breakdown",
-            height=280,
-            margin=dict(t=50, b=0, l=20, r=20),
+        verdict = "passed" if self.passed else "blocked"
+        return (
+            f"<b>{html.escape(self.dataset_source)}</b>: {self.score.overall:.0f}/100, {verdict}"
+            f"<ul>{items}</ul>"
         )
-        donut_html = pio.to_html(fig_donut, full_html=False, include_plotlyjs=False)
-    else:
-        donut_html = (
-            "<div style='text-align:center;padding:60px;color:#22c55e;"
-            "font-size:18px'>✓ No issues found</div>"
-        )
-
-    # Serialize figures
-    gauge_html = pio.to_html(fig_gauge, full_html=False, include_plotlyjs="cdn")
-    bars_html = pio.to_html(fig_bars, full_html=False, include_plotlyjs=False)
-
-    # Issue table HTML
-    issue_rows = ""
-    for r in report.results:
-        for issue in r.issues:
-            sev = issue.severity.value
-            badge_color = {
-                "fail": "#ef4444", "warn": "#f59e0b",
-                "pass": "#22c55e", "skip": "#94a3b8",
-            }.get(sev, "#888")
-            col_label = f"<code>{issue.column}</code>" if issue.column else "—"
-            issue_rows += f"""
-            <tr>
-              <td>{r.check_name}</td>
-              <td>{col_label}</td>
-              <td><span style="background:{badge_color};color:#fff;padding:2px 8px;
-                border-radius:4px;font-size:12px">{sev.upper()}</span></td>
-              <td style="font-size:13px;color:#374151">{issue.message}</td>
-            </tr>"""
-
-    issue_table = f"""
-    <table style="width:100%;border-collapse:collapse;font-family:system-ui,sans-serif">
-      <thead>
-        <tr style="background:#f3f4f6">
-          <th style="padding:10px;text-align:left;border-bottom:2px solid #e5e7eb">Check</th>
-          <th style="padding:10px;text-align:left;border-bottom:2px solid #e5e7eb">Column</th>
-          <th style="padding:10px;text-align:left;border-bottom:2px solid #e5e7eb">Severity</th>
-          <th style="padding:10px;text-align:left;border-bottom:2px solid #e5e7eb">Message</th>
-        </tr>
-      </thead>
-      <tbody>{issue_rows}</tbody>
-    </table>
-    """ if issue_rows else "<p style='color:#22c55e;font-size:15px'>✓ No issues detected.</p>"
-
-    # Assemble full page
-    return f"""<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8"/>
-  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-  <title>DQK Report — {report.dataset_source}</title>
-  <style>
-    * {{ box-sizing: border-box; margin: 0; padding: 0; }}
-    body {{ font-family: system-ui, -apple-system, sans-serif;
-             background: #f8fafc; color: #1e293b; }}
-    .header {{ background: linear-gradient(135deg, #1e3a5f 0%, #2563eb 100%);
-               color: #fff; padding: 32px 48px; }}
-    .header h1 {{ font-size: 28px; font-weight: 700; margin-bottom: 4px; }}
-    .header .meta {{ font-size: 14px; opacity: 0.8; margin-top: 8px; }}
-    .content {{ max-width: 1200px; margin: 32px auto; padding: 0 24px; }}
-    .card {{ background: #fff; border-radius: 12px; box-shadow: 0 1px 3px rgba(0,0,0,.1);
-              padding: 24px; margin-bottom: 24px; }}
-    .card h2 {{ font-size: 18px; font-weight: 600; margin-bottom: 16px; color: #1e293b; }}
-    .grid-2 {{ display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }}
-    .grid-3 {{ display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 24px; }}
-    .stat {{ text-align: center; padding: 16px; background: #f8fafc;
-              border-radius: 8px; border: 1px solid #e2e8f0; }}
-    .stat-value {{ font-size: 32px; font-weight: 700; color: {grade_color}; }}
-    .stat-label {{ font-size: 13px; color: #64748b; margin-top: 4px; }}
-    table td, table th {{ padding: 10px 12px; border-bottom: 1px solid #f1f5f9; }}
-    table tr:hover {{ background: #f8fafc; }}
-    .footer {{ text-align: center; color: #94a3b8; font-size: 12px; padding: 32px; }}
-  </style>
-</head>
-<body>
-  <div class="header">
-    <h1>DataQualityKit Report</h1>
-    <div class="meta">
-      Source: <strong>{report.dataset_source}</strong> &nbsp;·&nbsp;
-      {report.n_rows:,} rows × {report.n_cols} columns &nbsp;·&nbsp;
-      {len(report.results)} checks &nbsp;·&nbsp;
-      {report.n_issues} issue{"s" if report.n_issues != 1 else ""}
-    </div>
-  </div>
-
-  <div class="content">
-
-    <!-- KPI strip -->
-    <div class="grid-3" style="margin-bottom:24px">
-      <div class="stat">
-        <div class="stat-value">{report.score.overall:.1f}</div>
-        <div class="stat-label">Overall Score / 100</div>
-      </div>
-      <div class="stat">
-        <div class="stat-value" style="color:{'#ef4444' if report.failed_checks() else '#22c55e'}">
-          {len(report.failed_checks())}</div>
-        <div class="stat-label">Failed Checks</div>
-      </div>
-      <div class="stat">
-        <div class="stat-value" style="color:{'#f59e0b' if report.warned_checks() else '#22c55e'}">
-          {len(report.warned_checks())}</div>
-        <div class="stat-label">Warned Checks</div>
-      </div>
-    </div>
-
-    <!-- Charts row -->
-    <div class="grid-2">
-      <div class="card">
-        {gauge_html}
-      </div>
-      <div class="card">
-        {donut_html}
-      </div>
-    </div>
-
-    <!-- Bar chart -->
-    <div class="card">
-      {bars_html}
-    </div>
-
-    <!-- Issues table -->
-    <div class="card">
-      <h2>Issues ({report.n_issues})</h2>
-      {issue_table}
-    </div>
-
-  </div>
-  <div class="footer">Generated by <strong>DataQualityKit</strong></div>
-</body>
-</html>"""
-
-
-def _build_fallback_html(report: QualityReport) -> str:
-    """Plain HTML fallback when Plotly is not available."""
-    from jinja2 import BaseLoader, Environment
-    env = Environment(loader=BaseLoader())
-    tmpl = env.from_string(_FALLBACK_TEMPLATE)
-    return tmpl.render(report=report)
-
-
-# Check registry
-
-_CHECK_REGISTRY: dict[str, type[BaseCheck]] = {}
-
-
-def register_check(cls: type[BaseCheck]) -> type[BaseCheck]:
-    """Decorator to register a custom check class."""
-    _CHECK_REGISTRY[cls.name] = cls
-    return cls
-
-
-def _build_default_registry() -> dict[str, type]:
-    from dqk.checks.completeness import CompletenessCheck
-    from dqk.checks.distribution import DistributionCheck
-    from dqk.checks.label_quality import LabelQualityCheck
-    from dqk.checks.text_quality import TextQualityCheck
-    from dqk.checks.uniqueness import UniquenessCheck
-    from dqk.checks.validity import ValidityCheck
-
-    built_in = {
-        "completeness": CompletenessCheck,
-        "validity": ValidityCheck,
-        "uniqueness": UniquenessCheck,
-        "distribution": DistributionCheck,
-        "text_quality": TextQualityCheck,
-        "label_quality": LabelQualityCheck,
-    }
-    return {**built_in, **_CHECK_REGISTRY}
-
-
-_DEFAULT_CHECKS = [
-    "completeness", "validity", "uniqueness",
-    "distribution", "text_quality", "label_quality",
-]
-
-
-def available_checks() -> list[str]:
-    """Return a list of all registered check names."""
-    return list(_build_default_registry().keys())
-
-
-def _build_checks(checks: list[str] | None) -> list[Any]:
-    registry = _build_default_registry()
-    names = checks or _DEFAULT_CHECKS
-    result = []
-    for name in names:
-        if name not in registry:
-            raise ValueError(f"Unknown check: '{name}'. Available: {list(registry)}")
-        result.append(registry[name]())
-    return result
 
 
 def _aggregate_score(results: list[CheckResult]) -> QualityScore:
-    registry = _build_default_registry()
-
-    # Build weight map dynamically from registered checks
-    weight_map: dict[str, float] = {}
-    for name, cls in registry.items():
-        weight_map[name] = getattr(cls, "weight", 1.0)
-
-    total_weight = 0.0
-    weighted_sum = 0.0
-    breakdown: dict[str, float] = {}
-    worst_severity = CheckSeverity.PASS
-
-    severity_rank = {
-        CheckSeverity.PASS: 0,
-        CheckSeverity.SKIP: 0,
-        CheckSeverity.WARN: 1,
-        CheckSeverity.FAIL: 2,
-    }
-
-    for r in results:
-        if r.severity == CheckSeverity.SKIP:
-            continue  # Don't penalize skipped checks
-        w = weight_map.get(r.check_name, 1.0)
-        weighted_sum += r.score * w
-        total_weight += w
-        breakdown[r.check_name] = round(r.score * 100, 1)
-        if severity_rank[r.severity] > severity_rank[worst_severity]:
-            worst_severity = r.severity
-
-    overall = (weighted_sum / total_weight * 100) if total_weight > 0 else 0.0
+    checks = registry()
+    active = [r for r in results if r.severity != CheckSeverity.SKIP]
+    weights = [getattr(checks.get(r.check_name), "weight", 1.0) for r in active]
+    total = sum(weights)
+    average = sum(r.score * w for r, w in zip(active, weights, strict=True)) / total if total else 0
+    overall = round(average * 100, 1)
+    worst = max((r.severity for r in active), key=severity_rank, default=CheckSeverity.PASS)
+    capped = worst == CheckSeverity.FAIL and overall > FAILED_CAP
     return QualityScore(
-        overall=round(overall, 2),
-        breakdown=breakdown,
-        severity=worst_severity,
+        overall=FAILED_CAP if capped else overall,
+        capped_from=overall if capped else None,
+        breakdown={r.check_name: round(r.score * 100, 1) for r in active},
+        severity=worst if severity_rank(worst) else CheckSeverity.PASS,
     )
+
+
+def _waive(results: list[CheckResult], ignore: list[str]) -> list[CheckIssue]:
+    """Take accepted issues out of the results and give their penalty back."""
+    waived: list[CheckIssue] = []
+    for r in results:
+        hits = [
+            i
+            for i in r.issues
+            if any(fnmatchcase(f"{i.column or '*'}.{i.code}", pattern) for pattern in ignore)
+        ]
+        if not hits:
+            continue
+        r.issues = [i for i in r.issues if i not in hits]
+        r.score = round(max(0.0, 1.0 - sum(i.penalty for i in r.issues)), 4)
+        r.severity = max(
+            (i.severity for i in r.issues if severity_rank(i.severity)),
+            key=severity_rank,
+            default=CheckSeverity.PASS,
+        )
+        waived += hits
+    return waived
+
+
+def _judge(gate: Gate, score: QualityScore, results: list[CheckResult]) -> GateResult:
+    reasons = []
+    if gate.fail_on != "never":
+        limit = severity_rank(CheckSeverity(gate.fail_on))
+        bad = [r.check_name for r in results if severity_rank(r.severity) >= limit]
+        if bad:
+            word = "failed" if gate.fail_on == "fail" else "did not pass cleanly"
+            names = " and ".join(filter(None, [", ".join(bad[:-1]), bad[-1]]))
+            reasons.append(f"{names.replace('_', ' ')} {word}")
+    if score.overall < gate.min_score:
+        reasons.append(f"score {score.overall:g} is below the minimum of {gate.min_score:g}")
+    return GateResult(passed=not reasons, reasons=reasons)
 
 
 def run_all_checks(
-    dataset: DQKDataset,
-    checks: list[str] | None = None,
-    label_col: str | None = None,
+    dataset: DQKDataset, checks: list[str] | None = None, label_col: str | None = None
 ) -> QualityReport:
-    """Run the requested checks and return a QualityReport."""
     if label_col:
-        # Override schema role for the specified column
-        for col in dataset.schema.columns:
-            if col.name == label_col:
-                from dqk.core.schema import ColumnRole
-                col.role = ColumnRole.LABEL
-                break
+        dataset.schema.column(label_col).role = ColumnRole.LABEL  # raises if it does not exist
 
-    check_objects = _build_checks(checks)
     results: list[CheckResult] = []
-    for chk in check_objects:
+    for check in build_checks(checks, dataset.contract):
         try:
-            res = chk.run(dataset)
-        except Exception as exc:
-            res = CheckResult(
-                check_name=chk.name,
-                score=0.0,
+            results.append(check.run(dataset))
+        except Exception as e:  # one broken check, often a plugin, must not hide the others
+            broken = CheckResult(check_name=check.name, score=1.0, description=check.description)
+            broken.add_issue(
+                f"This check crashed: {type(e).__name__}: {e}",
                 severity=CheckSeverity.FAIL,
-                description=f"Check raised an exception: {exc}",
+                code="check_crashed",
+                penalty=1.0,
+                fix="This is a bug in the check, not in your data.",
             )
-        results.append(res)
+            results.append(broken)
 
+    gate = dataset.contract.gate
+    waived = _waive(results, gate.ignore)
     score = _aggregate_score(results)
+    faults: list[Fault] = [f for r in results for f in r.faults]
     return QualityReport(
         dataset_source=dataset.schema.source,
-        n_rows=dataset.schema.n_rows,
-        n_cols=dataset.schema.n_cols,
+        n_rows=len(dataset),
+        n_cols=len(dataset.columns),
         score=score,
         results=results,
+        gate=_judge(gate, score, results),
+        waived=waived,
+        profile=build_profile(dataset),
+        fault_map=build_fault_map(dataset, faults),
+        metadata={
+            "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "format": dataset.schema.format,
+            "has_contract": bool(dataset.contract.columns),
+            "min_score": gate.min_score,
+        },
     )
-
-
-_FALLBACK_TEMPLATE = """<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8"/><title>DQK Report</title>
-  <style>body{font-family:system-ui,sans-serif;max-width:960px;margin:40px auto;padding:0 24px;}
-  .score{font-size:48px;font-weight:700;}
-  .grade-A{color:#22c55e}.grade-B{color:#84cc16}.grade-C{color:#f59e0b}
-  .grade-D{color:#f97316}.grade-F{color:#ef4444}
-  table{width:100%;border-collapse:collapse;margin-top:16px;}
-  th,td{text-align:left;padding:8px 12px;border-bottom:1px solid #e5e5e5;}
-  th{background:#f9f9f9;font-weight:600;}
-  .pass{color:#22c55e}.warn{color:#f59e0b}.fail{color:#ef4444}
-  .issue{font-size:13px;color:#555;margin:2px 0 2px 8px;}</style>
-</head>
-<body>
-  <h1>DataQualityKit Report</h1>
-  <p><b>Source:</b> {{ report.dataset_source }} | <b>Rows:</b> {{ report.n_rows }}
-  | <b>Cols:</b> {{ report.n_cols }}</p>
-  <div class="score grade-{{ report.score.grade }}">
-    {{ "%.1f"|format(report.score.overall) }}/100 ({{ report.score.grade }})
-  </div>
-  <table>
-    <thead><tr><th>Check</th><th>Score</th><th>Severity</th><th>Issues</th></tr></thead>
-    <tbody>
-    {% for r in report.results %}
-      <tr><td>{{ r.check_name }}</td><td>{{ "%.3f"|format(r.score) }}</td>
-      <td class="{{ r.severity.value }}">{{ r.severity.value }}</td><td>{{ r.n_issues }}</td></tr>
-      {% for issue in r.issues %}
-      <tr><td colspan="4" class="issue">⚠ {{ issue.message }}</td></tr>
-      {% endfor %}
-    {% endfor %}
-    </tbody>
-  </table>
-</body></html>"""
-# end of module

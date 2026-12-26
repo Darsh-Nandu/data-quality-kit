@@ -1,100 +1,110 @@
-"""
-DQKDataset — the central object in DataQualityKit.
-
-All quality checks, scoring, and reporting flow through this class.
-"""
+"""DQKDataset: a dataframe with its schema and, optionally, the contract it should meet."""
 
 from __future__ import annotations
 
+import html
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
 import pandas as pd
 
+from dqk.checks.base import BoolMask, as_mask
+from dqk.core.contract import Contract
 from dqk.core.loader import infer_schema, load
-from dqk.core.schema import DatasetSchema
+from dqk.core.schema import ColumnDtype, ColumnRole, DatasetSchema
 
 if TYPE_CHECKING:
     from dqk.scoring.scorer import QualityReport
 
+_PLACEHOLDERS = {
+    "", "?", "-", "--", ".", "n/a", "na", "null", "nan", "nil", "missing", "unknown", "unk",
+    "tbd", "undefined", "not available", "not applicable", "#n/a", "#ref!", "xxx",
+}  # fmt: skip
+_SENTINELS = (-99, -999, -9999, -99999, 999, 9999, 99999, 999999, 9999999)
+
+
 class DQKDataset:
     """
-    A wrapped dataset ready for quality analysis.
+    A dataset ready to be checked::
 
-    Create via one of the class-method constructors::
-
-        ds = DQKDataset.from_csv("data.csv")
-        ds = DQKDataset.from_parquet("data.parquet")
-        ds = DQKDataset.from_huggingface("imdb", split="train")
-        ds = DQKDataset.from_dataframe(my_df)
-
-    Then run checks::
-
+        ds = DQKDataset.from_csv("train.csv", contract="dqk.yaml")
         report = ds.run_checks()
         report.save("report.html")
     """
 
-    def __init__(self, df: pd.DataFrame, schema: DatasetSchema) -> None:
+    def __init__(
+        self,
+        df: pd.DataFrame,
+        schema: DatasetSchema,
+        contract: Contract | str | Path | None = None,
+    ) -> None:
         self._df = df
         self.schema = schema
+        if contract is None:
+            contract = Contract()
+        elif not isinstance(contract, Contract):
+            contract = Contract.load(contract)
+        self.contract = contract
+        self._cache: dict[tuple[str, str], Any] = {}
+        for name, rule in self.contract.columns.items():
+            if name in self.columns:
+                meta = self.schema.column(name)
+                meta.dtype = rule.type or meta.dtype
+                meta.role = rule.role or meta.role
 
-    # Constructors
+    # ------------------------------------------------------------ constructors
+    @classmethod
+    def load(
+        cls,
+        source: Any,
+        *,
+        contract: Contract | str | Path | None = None,
+        name: str | None = None,
+        **kwargs: Any,
+    ) -> DQKDataset:
+        """Load from any supported source, working out the format from the name."""
+        df, label, fmt = load(source, **kwargs)
+        # Positions are used to report rows, and duplicate names would make df[col] ambiguous.
+        df = df.reset_index(drop=True)
+        df.columns = _unique_names(df.columns)
+        return cls(df, infer_schema(df, source=name or label, fmt=fmt), contract)
+
     @classmethod
     def from_csv(cls, path: str | Path, **kwargs: Any) -> DQKDataset:
-        """Load a CSV file."""
-        df, source, fmt = load(path, format="csv", **kwargs)
-        return cls(df, infer_schema(df, source=source, fmt=fmt))
+        return cls.load(path, format="csv", **kwargs)
 
     @classmethod
     def from_json(cls, path: str | Path, **kwargs: Any) -> DQKDataset:
-        """Load a JSON or JSONL file."""
-        df, source, fmt = load(path, format="json", **kwargs)
-        return cls(df, infer_schema(df, source=source, fmt=fmt))
+        return cls.load(path, format="json", **kwargs)
 
     @classmethod
     def from_parquet(cls, path: str | Path, **kwargs: Any) -> DQKDataset:
-        """Load a Parquet file."""
-        df, source, fmt = load(path, format="parquet", **kwargs)
-        return cls(df, infer_schema(df, source=source, fmt=fmt))
+        return cls.load(path, format="parquet", **kwargs)
 
     @classmethod
-    def from_huggingface(
-        cls,
-        dataset_id: str,
-        split: str = "train",
-        **kwargs: Any,
+    def from_huggingface(cls, dataset_id: str, split: str = "train", **kwargs: Any) -> DQKDataset:
+        return cls.load(dataset_id, format="hf", split=split, **kwargs)
+
+    @classmethod
+    def from_sql(cls, url: str, query: str = "SELECT * FROM data", **kwargs: Any) -> DQKDataset:
+        return cls.load(url, format="sql", sql_query=query, **kwargs)
+
+    @classmethod
+    def from_dataframe(
+        cls, df: Any, source: str = "dataframe", contract: Contract | str | Path | None = None
     ) -> DQKDataset:
-        """Load a dataset from HuggingFace Hub."""
-        df, source, fmt = load(dataset_id, format="hf", split=split, **kwargs)
-        return cls(df, infer_schema(df, source=source, fmt=fmt))
+        """Wrap a pandas or polars dataframe."""
+        return cls.load(df, name=source, contract=contract)
 
-    @classmethod
-    def from_sql(
-        cls,
-        connection_string: str,
-        query: str = "SELECT * FROM data",
-        **kwargs: Any,
-    ) -> DQKDataset:
-        """Load from a SQL database via SQLAlchemy connection string."""
-        df, source, fmt = load(connection_string, format="sql", sql_query=query, **kwargs)
-        return cls(df, infer_schema(df, source=source, fmt=fmt))
-
-    @classmethod
-    def from_dataframe(cls, df: pd.DataFrame, source: str = "dataframe") -> DQKDataset:
-        """Wrap an existing pandas or polars DataFrame."""
-        actual_df, src, fmt = load(df)
-        return cls(actual_df, infer_schema(actual_df, source=source, fmt=fmt))
-
-    # Core properties
+    # ------------------------------------------------------------ views of the data
     @property
     def df(self) -> pd.DataFrame:
-        """The underlying pandas DataFrame (read-only view)."""
         return self._df
 
     @property
     def shape(self) -> tuple[int, int]:
-        rows, cols = self._df.shape
-        return int(rows), int(cols)
+        return len(self._df), self._df.shape[1]
 
     @property
     def columns(self) -> list[str]:
@@ -104,63 +114,89 @@ class DQKDataset:
         return len(self._df)
 
     def __repr__(self) -> str:
-        return (
-            f"DQKDataset("
-            f"rows={self.shape[0]}, "
-            f"cols={self.shape[1]}, "
-            f"source='{self.schema.source}', "
-            f"format='{self.schema.format}')"
-        )
+        rows, cols = self.shape
+        return f"DQKDataset({self.schema.source!r}, {rows:,} rows x {cols} columns)"
 
-    # Slicing helpers
+    def numeric(self, col: str) -> pd.Series:
+        """The column as floats, with anything unreadable as NaN."""
+        key = ("numeric", col)
+        if key not in self._cache:
+            values = pd.to_numeric(self._df[col], errors="coerce")
+            self._cache[key] = pd.Series(
+                values.to_numpy(dtype=float, na_value=np.nan), index=self._df.index
+            )
+        result: pd.Series = self._cache[key]
+        return result
+
+    def dates(self, col: str) -> pd.Series:
+        """The column as datetimes, with anything unreadable as NaT."""
+        key = ("dates", col)
+        if key not in self._cache:
+            series = self._df[col]
+            if pd.api.types.is_numeric_dtype(series):
+                # pandas would read 39 as 39 nanoseconds after 1970
+                series = pd.Series(pd.NaT, index=series.index)
+            elif not pd.api.types.is_datetime64_any_dtype(series):
+                series = pd.to_datetime(series, errors="coerce", format="mixed", utc=True)
+            self._cache[key] = series
+        result: pd.Series = self._cache[key]
+        return result
+
+    def placeholder_mask(self, col: str) -> BoolMask:
+        """Cells that hold a stand-in for a missing value, such as '?' or -999."""
+        key = ("placeholder", col)
+        if key not in self._cache:
+            self._cache[key] = self._find_placeholders(col)
+        mask: BoolMask = self._cache[key]
+        return mask
+
+    def _find_placeholders(self, col: str) -> BoolMask:
+        meta, series = self.schema.column(col), self._df[col]
+        none = np.zeros(len(series), dtype=bool)
+        rule = self.contract.columns.get(col)
+        if meta.role == ColumnRole.TEXT:
+            return none  # blank texts are the text check's job
+        if meta.dtype in (ColumnDtype.STRING, ColumnDtype.CATEGORY):
+            allowed = {str(a).strip().lower() for a in (rule.allowed or [])} if rule else set()
+            text = series.astype(str).str.strip().str.lower()
+            hits = text.isin(_PLACEHOLDERS - allowed) & series.notna()
+            return as_mask(hits)
+        if meta.dtype in (ColumnDtype.INTEGER, ColumnDtype.FLOAT) and meta.role != ColumnRole.ID:
+            values = self.numeric(col)
+            present = values.dropna()
+            for sentinel in _SENTINELS:
+                rest = present[present != sentinel]
+                n = len(present) - len(rest)
+                if n < 3 or len(rest) < 10:
+                    continue
+                # A sentinel is repeated and sits alone, far away from the real values.
+                gap = (rest.min() - sentinel) if sentinel < 0 else (sentinel - rest.max())
+                spread = rest.quantile(0.99) - rest.quantile(0.01)
+                if gap > max(spread, 1) * 0.5:
+                    none |= as_mask(values == sentinel)
+        return none
+
+    # ------------------------------------------------------------ slicing
     def sample(self, n: int = 5, random_state: int = 42) -> DQKDataset:
-        """Return a DQKDataset with a random sample of rows."""
-        sampled = self._df.sample(min(n, len(self._df)), random_state=random_state)
-        return DQKDataset(sampled.reset_index(drop=True), self.schema)
+        rows = self._df.sample(min(n, len(self)), random_state=random_state)
+        return self.load(rows, name=self.schema.source, contract=self.contract)
 
     def select_columns(self, cols: list[str]) -> DQKDataset:
-        """Return a DQKDataset restricted to the given columns."""
-        sub = self._df[cols].copy()
-        sub_schema_cols = [c for c in self.schema.columns if c.name in cols]
-        from dqk.core.schema import DatasetSchema
+        rules = {k: r for k, r in self.contract.columns.items() if k in cols}
+        contract = self.contract.model_copy(update={"columns": rules})
+        return self.load(self._df[cols], name=self.schema.source, contract=contract)
 
-        new_schema = DatasetSchema(
-            n_rows=len(sub),
-            n_cols=len(cols),
-            columns=sub_schema_cols,
-            source=self.schema.source,
-            format=self.schema.format,
-        )
-        return DQKDataset(sub, new_schema)
-
-    # Quality checks entry-point (wired in later phases)
+    # ------------------------------------------------------------ checks
     def run_checks(
-        self,
-        checks: list[str] | None = None,
-        label_col: str | None = None,
+        self, checks: list[str] | None = None, label_col: str | None = None
     ) -> QualityReport:
-        """
-        Run all (or a subset of) quality checks and return a QualityReport.
-
-        Parameters
-        ----------
-        checks:
-            List of check names to run. If None, runs all available checks.
-        label_col:
-            Column name to treat as the label, overriding schema inference.
-        """
+        """Run the checks (all of them by default) and return a report."""
         from dqk.scoring.scorer import run_all_checks
 
         return run_all_checks(self, checks=checks, label_col=label_col)
 
-    # Summary / display
     def summary(self) -> dict[str, Any]:
-        """Return a human-readable summary dict of the dataset."""
-        return {
-            "source": self.schema.source,
-            "format": self.schema.format,
-            "n_rows": self.schema.n_rows,
-            "n_cols": self.schema.n_cols,
+        return self.schema.model_dump(mode="json") | {
             "columns": [
                 {
                     "name": c.name,
@@ -170,35 +206,27 @@ class DQKDataset:
                     "n_unique": c.n_unique,
                 }
                 for c in self.schema.columns
-            ],
+            ]
         }
 
     def _repr_html_(self) -> str:
-        """Rich HTML display for Jupyter notebooks."""
         rows = "".join(
-            f"<tr>"
-            f"<td><code>{c.name}</code></td>"
-            f"<td>{c.dtype.value}</td>"
-            f"<td>{c.role.value}</td>"
-            f"<td>{c.missing_rate:.1%}"
-            if c.missing_rate is not None
-            else f"<td>—</td><td>{c.n_unique}</td></tr>"
+            f"<tr><td><code>{html.escape(c.name)}</code></td><td>{c.dtype.value}</td>"
+            f"<td>{c.role.value}</td><td>{(c.missing_rate or 0):.1%}</td>"
+            f"<td>{'' if c.n_unique is None else f'{c.n_unique:,}'}</td></tr>"
             for c in self.schema.columns
         )
-        return f"""
-        <div style="font-family: monospace; font-size: 13px;">
-          <b>DQKDataset</b> — {self.schema.n_rows:,} rows × {self.schema.n_cols} cols
-          &nbsp;|&nbsp; source: <code>{self.schema.source}</code>
-          &nbsp;|&nbsp; format: <code>{self.schema.format}</code>
-          <table border="1" cellpadding="4" cellspacing="0"
-            style="border-collapse: collapse; margin-top: 6px;">
-            <thead>
-              <tr style="background: #f5f5f5;">
-                <th>column</th><th>dtype</th><th>role</th>
-                <th>missing%</th><th>n_unique</th>
-              </tr>
-            </thead>
-            <tbody>{rows}</tbody>
-          </table>
-        </div>
-        """
+        return (
+            f"<b>{html.escape(self.schema.source)}</b>: {len(self):,} rows"
+            "<table><thead><tr><th>column</th><th>type</th><th>role</th><th>missing</th>"
+            f"<th>unique</th></tr></thead><tbody>{rows}</tbody></table>"
+        )
+
+
+def _unique_names(columns: Any) -> list[str]:
+    seen: dict[str, int] = {}
+    names = []
+    for c in map(str, columns):
+        seen[c] = seen.get(c, 0) + 1
+        names.append(c if seen[c] == 1 else f"{c}.{seen[c] - 1}")
+    return names

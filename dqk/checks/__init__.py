@@ -12,9 +12,9 @@ __all__ = [
     "CheckResult",
     "CheckSeverity",
     "CompletenessCheck",
-    "ValidityCheck",
-    "UniquenessCheck",
     "DistributionCheck",
-    "TextQualityCheck",
     "LabelQualityCheck",
+    "TextQualityCheck",
+    "UniquenessCheck",
+    "ValidityCheck",
 ]

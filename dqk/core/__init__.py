@@ -1,4 +1,7 @@
-from dqk.core.dataset import DQKDataset
-from dqk.core.schema import ColumnMeta, DatasetSchema
+"""Datasets, schemas and contracts."""
 
-__all__ = ["DQKDataset", "DatasetSchema", "ColumnMeta"]
+from dqk.core.contract import Contract, ContractError
+from dqk.core.dataset import DQKDataset
+from dqk.core.loader import LoadError
+
+__all__ = ["Contract", "ContractError", "DQKDataset", "LoadError"]

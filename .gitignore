@@ -8,3 +8,9 @@ __pycache__/
 *.egg-info/
 coverage.xml
 .venv310/
+dist/
+site/
+node_modules/
+web/dist/
+examples/churn/data/
+examples/churn/out/
