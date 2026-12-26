@@ -7,15 +7,17 @@ Find out what is wrong with a dataset before your model does.
 DataQualityKit checks a table, shows which rows are at fault, and stops your pipeline when the data
 should not be used. It also tells you when new data no longer looks like the data you trained on.
 
-**[Try it in your browser](https://darsh-nandu.github.io/data-quality-kit/)**. The demo runs the
-real Python package inside the page, so files you open are not uploaded.
+**[Try it in your browser](https://darsh-nandu.github.io/data-quality-kit/)** with a sample, such as
+[shop orders](https://darsh-nandu.github.io/data-quality-kit/#/sample/orders) or
+[product reviews](https://darsh-nandu.github.io/data-quality-kit/#/sample/reviews), or with a file
+of your own. The demo runs the real Python package inside the page, so your files are not uploaded.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/report-dark.png">
-  <img alt="Report for train.csv: not ready to use, 59 out of 100. A map shows each column as a lane, with blocks where values are missing, invalid, repeated or extreme." src="assets/report-light.png">
+  <img alt="Report for train.csv: not ready to use, 59 out of 100. A map shows each column as a line, with blocks where values are missing, invalid, repeated or extreme." src="assets/report-light.png">
 </picture>
 
-Each lane in the map is a column, and the file runs from left to right. In this example an import
+Each line in the map is a column, and the file runs from left to right. In this example an import
 broke around row 900, a survey was switched off near row 2,300 and a job appended its last rows
 twice. A summary table would only have shown three percentages.
 
@@ -30,6 +32,7 @@ dqk check train.csv                      # what is wrong with this file?
 dqk check train.csv -o report.html       # the same, as one web page that works offline
 dqk compare train.csv new_batch.csv      # has the data drifted?
 dqk ui                                   # the web app, on your own machine
+dqk sample orders                        # no data at hand? write a sample file
 ```
 
 Files can be CSV, TSV, JSON or Parquet. Databases (`postgresql://...` with `--query`) and Hugging
@@ -38,7 +41,8 @@ Face datasets (`hf://name`) work too, with the `sql` and `hf` extras.
 ## Contracts
 
 Without any setup, the checks look for faults that are wrong in almost every dataset. A contract
-adds what only you know about yours. Draft one from data you trust, then edit it:
+adds what only you know about yours. Fill in the form under Rules in the web app, or draft one from
+data you trust and edit it:
 
 ```bash
 dqk init good.csv
@@ -121,7 +125,7 @@ noise, because with enough rows every change is significant.
 [`benchmarks/detection.py`](benchmarks/detection.py) plants 12 kinds of fault, one at a time, in 20
 clean files of 2,000 rows, and counts how many are reported on the right column without a contract.
 
-| | v0.1 | v0.2 |
+| | v0.1 | v0.3 |
 |---|---|---|
 | Found, 2 to 10% of rows affected | 100 of 240 | 220 of 240 |
 | Found, 0.5% of rows affected | 80 of 240 | 200 of 240 |

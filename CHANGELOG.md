@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.3.0
+
+### Added
+- Sample data in the web app and the demo: five files to check and three pairs to compare.
+  `dqk sample` writes them from the command line.
+- A form for rules, so that nobody has to write YAML. Any finding can be accepted with one click.
+- Links to samples, a working back button, and a button that saves the report on screen.
+
+### Changed
+- The web app starts with a choice of samples or your own file, uses plain words, and shows
+  problems, columns and rules in separate tabs.
+- Texts that appear with two different labels are reported even when there are few other columns.
+
+### Fixed
+- One-sided limits read "below 1" instead of "outside 1 to ∞".
+- Skew that is only caused by outliers is no longer reported on top of the outliers.
+
 ## 0.2.0
 
 ### Added
