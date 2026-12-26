@@ -1,4 +1,28 @@
 {
+ "deepchecks-fresh_numbers": {
+  "tables": 79,
+  "columns_with_errors": 149,
+  "caught": 2,
+  "columns_without_errors": 937,
+  "false_alarms": 76,
+  "crashed": 0
+ },
+ "deepchecks-fresh_rules": {
+  "tables": 79,
+  "columns_with_errors": 561,
+  "caught": 74,
+  "columns_without_errors": 525,
+  "false_alarms": 39,
+  "crashed": 0
+ },
+ "deepchecks-fresh_typos": {
+  "tables": 79,
+  "columns_with_errors": 566,
+  "caught": 249,
+  "columns_without_errors": 520,
+  "false_alarms": 2,
+  "crashed": 0
+ },
  "deepchecks-government": {
   "tables": 143,
   "columns_with_errors": 1054,
@@ -12,7 +36,7 @@
   "columns_with_errors": 45,
   "caught": 18,
   "columns_without_errors": 21,
-  "false_alarms": 10,
+  "false_alarms": 8,
   "crashed": 0
  },
  "deepchecks-unseen": {
@@ -23,12 +47,36 @@
   "false_alarms": 5,
   "crashed": 0
  },
+ "dqk-fresh_numbers": {
+  "tables": 79,
+  "columns_with_errors": 149,
+  "caught": 19,
+  "columns_without_errors": 937,
+  "false_alarms": 123,
+  "crashed": 0
+ },
+ "dqk-fresh_rules": {
+  "tables": 79,
+  "columns_with_errors": 561,
+  "caught": 126,
+  "columns_without_errors": 525,
+  "false_alarms": 62,
+  "crashed": 0
+ },
+ "dqk-fresh_typos": {
+  "tables": 79,
+  "columns_with_errors": 566,
+  "caught": 290,
+  "columns_without_errors": 520,
+  "false_alarms": 29,
+  "crashed": 0
+ },
  "dqk-government": {
   "tables": 143,
   "columns_with_errors": 1054,
-  "caught": 513,
+  "caught": 501,
   "columns_without_errors": 331,
-  "false_alarms": 55,
+  "false_alarms": 18,
   "crashed": 0
  },
  "dqk-seen": {
@@ -36,7 +84,7 @@
   "columns_with_errors": 45,
   "caught": 31,
   "columns_without_errors": 21,
-  "false_alarms": 8,
+  "false_alarms": 6,
   "crashed": 0
  },
  "dqk-unseen": {
@@ -47,23 +95,47 @@
   "false_alarms": 6,
   "crashed": 0
  },
- "dqk_v0.3-government": {
-  "tables": 143,
-  "columns_with_errors": 1054,
-  "caught": 167,
-  "columns_without_errors": 331,
-  "false_alarms": 51,
+ "dqk_v0.4-fresh_numbers": {
+  "tables": 79,
+  "columns_with_errors": 149,
+  "caught": 21,
+  "columns_without_errors": 937,
+  "false_alarms": 139,
   "crashed": 0
  },
- "dqk_v0.3-seen": {
+ "dqk_v0.4-fresh_rules": {
+  "tables": 79,
+  "columns_with_errors": 561,
+  "caught": 133,
+  "columns_without_errors": 525,
+  "false_alarms": 72,
+  "crashed": 0
+ },
+ "dqk_v0.4-fresh_typos": {
+  "tables": 79,
+  "columns_with_errors": 566,
+  "caught": 290,
+  "columns_without_errors": 520,
+  "false_alarms": 45,
+  "crashed": 0
+ },
+ "dqk_v0.4-government": {
+  "tables": 143,
+  "columns_with_errors": 1054,
+  "caught": 513,
+  "columns_without_errors": 331,
+  "false_alarms": 54,
+  "crashed": 0
+ },
+ "dqk_v0.4-seen": {
   "tables": 5,
   "columns_with_errors": 45,
-  "caught": 14,
+  "caught": 31,
   "columns_without_errors": 21,
   "false_alarms": 6,
   "crashed": 0
  },
- "dqk_v0.3-unseen": {
+ "dqk_v0.4-unseen": {
   "tables": 2,
   "columns_with_errors": 17,
   "caught": 1,
@@ -71,12 +143,36 @@
   "false_alarms": 6,
   "crashed": 0
  },
+ "ydata-fresh_numbers": {
+  "tables": 79,
+  "columns_with_errors": 149,
+  "caught": 10,
+  "columns_without_errors": 937,
+  "false_alarms": 101,
+  "crashed": 0
+ },
+ "ydata-fresh_rules": {
+  "tables": 79,
+  "columns_with_errors": 561,
+  "caught": 33,
+  "columns_without_errors": 525,
+  "false_alarms": 38,
+  "crashed": 0
+ },
+ "ydata-fresh_typos": {
+  "tables": 79,
+  "columns_with_errors": 566,
+  "caught": 139,
+  "columns_without_errors": 520,
+  "false_alarms": 17,
+  "crashed": 0
+ },
  "ydata-government": {
   "tables": 143,
   "columns_with_errors": 1054,
   "caught": 103,
   "columns_without_errors": 331,
-  "false_alarms": 23,
+  "false_alarms": 22,
   "crashed": 0
  },
  "ydata-seen": {
@@ -84,7 +180,7 @@
   "columns_with_errors": 45,
   "caught": 10,
   "columns_without_errors": 21,
-  "false_alarms": 8,
+  "false_alarms": 6,
   "crashed": 0
  },
  "ydata-unseen": {

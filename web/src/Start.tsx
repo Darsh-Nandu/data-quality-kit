@@ -32,7 +32,7 @@ export function StartCheck({
           <p className="note">
             How good is it?{" "}
             <a href="https://github.com/Darsh-Nandu/data-quality-kit#how-well-it-works">
-              See the test on 150 tables with known errors
+              See the test on real tables with known errors
             </a>
             .
           </p>

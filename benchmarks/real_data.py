@@ -12,8 +12,9 @@ The cells that differ are the errors. No tool is given any rules or told where t
 
 The tools need different versions of pandas, so run each in an environment of its own.
 
-The five `seen` files were used while the checks were improved. The `unseen` ones were only used to
-measure the result, so they are the fairer test.
+The `seen` files were used to improve the checks, and so were the `government` tables from version
+0.5 on. The `unseen` and `fresh` ones were only used to measure the result, so they are the fairer
+test. The three `fresh` groups hold the same 79 tables with different kinds of errors.
 """
 
 from __future__ import annotations
@@ -224,6 +225,15 @@ def run(tool: str, data: Path, out: Path, groups: list[str], workers: int) -> No
 
 
 # ---------------------------------------------------------------- results
+# A column with one value throughout is worth a note, but it is not an error, whoever says it.
+NOTES = {"constant_column", "single_value", "constant"}
+
+
+def _flags(found: Found | None) -> dict[str, set[str]]:
+    flags = {col: set(codes) - NOTES for col, codes in (found or {}).items()}
+    return {col: codes for col, codes in flags.items() if codes}
+
+
 def summarise(rows: list[dict[str, Any]]) -> dict[str, float]:
     """
     ``caught`` counts columns with errors that a tool flags for a reason that is gone once the
@@ -235,10 +245,10 @@ def summarise(rows: list[dict[str, Any]]) -> dict[str, float]:
     """
     bad = caught = good = alarms = 0
     for r in rows:
-        dirty, clean, wrong = r.get("dirty", {}), r.get("clean", {}), set(r["bad"])
+        dirty, clean, wrong = _flags(r.get("dirty")), _flags(r.get("clean")), set(r["bad"])
         bad += len(wrong)
         good += r["columns"] - len(wrong)
-        caught += sum(bool(set(dirty.get(c, [])) - set(clean.get(c, []))) for c in wrong)
+        caught += sum(bool(dirty.get(c, set()) - clean.get(c, set())) for c in wrong)
         alarms += len(set(dirty) - wrong)
     return {
         "tables": len(rows),

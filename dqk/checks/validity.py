@@ -147,9 +147,8 @@ class ValidityCheck(BaseCheck):
                 result.add_issue(
                     f"'{col}' has the same value in every row, so it carries no information.",
                     col,
-                    CheckSeverity.WARN,
+                    CheckSeverity.INFO,  # true and useful, but nothing is wrong
                     code="constant_column",
-                    penalty=0.02,
                     fix="Drop it before training, or check whether a filter removed the variety.",
                 )
 

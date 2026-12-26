@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.0
+
+### Changed
+- Extreme values are only reported when a gap separates them from the rest, so long tails are left
+  alone. On 79 tables not used for tuning, these false alarms fell from 110 to 68.
+- A column with the same value in every row is a note instead of a warning, and no longer lowers the
+  score.
+- The benchmark has 79 more tables, each with three kinds of errors.
+
 ## 0.4.0
 
 ### Added

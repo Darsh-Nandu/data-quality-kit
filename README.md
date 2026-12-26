@@ -125,37 +125,40 @@ noise, because with enough rows every change is significant.
 
 ### On real data
 
-[`benchmarks/real_data.py`](benchmarks/real_data.py) checks 150 public tables that come in two
+[`benchmarks/real_data.py`](benchmarks/real_data.py) checks 229 public tables that come in two
 versions: as found, and with the errors corrected. No tool gets any rules. A column counts as
 **caught** when a tool flags it for a reason that is gone once the errors are corrected. Flagging a
-column that has no errors is a **false alarm**.
+column that has no errors is a **false alarm**. Notes that a column holds a single value count as
+neither, for any tool.
 
-| Caught | v0.3 | **v0.4** | [deepchecks](https://github.com/deepchecks/deepchecks) | [ydata-profiling](https://github.com/ydataai/ydata-profiling) |
+| Caught | v0.4 | **v0.5** | [deepchecks](https://github.com/deepchecks/deepchecks) | [ydata-profiling](https://github.com/ydataai/ydata-profiling) |
 |---|---|---|---|---|
-| 143 US government tables | 16% | **49%** | 38% | 10% |
-| 5 files used while improving the checks | 31% | **69%** | 40% | 22% |
-| 2 other files (restaurants, taxes) | 6% | 6% | 6% | 0% |
+| **79 US government tables, not used for tuning** | 35% | **34%** | 25% | 14% |
+| 143 other US government tables | 49% | **48%** | 38% | 10% |
+| 5 files used to improve the checks | 69% | **69%** | 40% | 22% |
+| 2 more files (restaurants, taxes) | 6% | 6% | 6% | 0% |
 
-| False alarms | v0.3 | **v0.4** | deepchecks | ydata-profiling |
+| False alarms | v0.4 | **v0.5** | deepchecks | ydata-profiling |
 |---|---|---|---|---|
-| 143 US government tables | 15% | 17% | **1%** | 7% |
-| 5 files used while improving the checks | 29% | 38% | 48% | 38% |
-| 2 other files (restaurants, taxes) | 43% | 43% | 36% | **29%** |
+| **79 US government tables, not used for tuning** | 13% | 11% | **6%** | 8% |
+| 143 other US government tables | 16% | 5% | **1%** | 7% |
+| 5 files used to improve the checks | 29% | 29% | 38% | 29% |
+| 2 more files (restaurants, taxes) | 43% | 43% | 36% | **29%** |
 
 What to take from this:
 
-- It catches more than the other two on most of these files, but deepchecks is far quieter on the
-  government tables. Most of the false alarms there are extreme values that turn out to be real.
-- About half of the faulty columns are still missed. The restaurant file shows why: a wrong phone
-  number or rating looks as normal as a right one, and needs a rule or a second source. In the tax
-  file, most of the listed errors are the same number written in another way, such as 5.0 and 5.
-- The errors in the government tables were added by researchers. The five other files were in front
-  of me while I improved the checks, so the government tables are the fairer test. Their
-  results did not lead to any change in the checks.
-- The other tools do more than this one task, and I ran them with their default limits.
+- The first row is the fair one. Version 0.5 was tuned on the 143 tables below it, which is why
+  false alarms fell much further there.
+- It catches more than the other two, and still raises more false alarms than deepchecks.
+- Most faulty columns are missed. Each of the 79 tables comes with typing errors, wrong numbers and
+  broken rules in turn. Half of the columns with typing errors are caught, but only 13% of those
+  with wrong numbers and 22% of those with broken rules. A wrong value that looks normal needs a
+  rule or a second source.
+- Researchers added the errors to the government tables. The other tools do more than this one task,
+  and I ran them with their default limits.
 
-Correcting a file raised its score for 137 of the 150 tables, left it the same for 7 and lowered it
-for 6. The data comes from [Raha](https://github.com/BigDaMa/raha),
+Correcting a table raised its score in 258 of 387 cases, left it the same in 111 and lowered it in
+18. The data comes from [Raha](https://github.com/BigDaMa/raha),
 [ED2](https://github.com/BigDaMa/ExampleDrivenErrorDetection) and
 [Matelda](https://github.com/LUH-DBS/Matelda).
 
