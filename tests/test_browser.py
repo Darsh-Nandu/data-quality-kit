@@ -58,33 +58,60 @@ def test_saved_report_opens_offline(
     page.context.set_offline(True)
     try:
         page.goto(file.as_uri())
-        assert "train.csv is not ready" in page.locator("h1").inner_text()
+        assert "Not ready" in page.locator("h1").inner_text()
         page.locator(".lane-row", has_text="satisfaction").click()
-        assert "Findings in satisfaction" in page.locator(".findings").inner_text()
+        assert "Problems in satisfaction" in page.locator(".findings").inner_text()
     finally:
         page.context.set_offline(False)
     assert page.problems == []
 
 
-def test_check_edit_contract_and_history(
+def test_a_first_visit(page: playwright.Page, app_url: str) -> None:
+    page.goto(app_url)
+    page.get_by_role("button", name="Online shop orders").click()
+    page.get_by_role("heading", name="Not ready to use").wait_for()
+    assert page.url.endswith("#/sample/orders")
+    page.go_back()
+    page.get_by_role("button", name="Bike trips").click()
+    page.get_by_role("heading", name="Ready to use").wait_for()
+    page.get_by_role("link", name="Compare two files").click()
+    page.get_by_role("button", name="Office air").click()
+    page.get_by_role("heading", name="The new data looks different").wait_for()
+    assert page.problems == []
+
+
+def test_rules_and_history(
     page: playwright.Page, app_url: str, customers: pd.DataFrame, tmp_path: Path
 ) -> None:
     file = tmp_path / "customers.csv"
     customers.to_csv(file, index=False)
     page.goto(app_url)
     page.locator("input[type=file]").set_input_files(file)
-    page.get_by_role("heading", name="customers.csv is ready to use").wait_for()
+    page.get_by_role("heading", name="Ready to use").wait_for()
 
-    page.get_by_text("Add a contract").click()
-    page.get_by_label("Contract in YAML").fill("columns: {age: {max: 30}}")
-    page.get_by_role("button", name="Check again").click()
-    page.get_by_role("heading", name="customers.csv is not ready to use").wait_for()
+    page.get_by_role("tab", name="Rules").click()
+    page.get_by_label("Highest age").fill("30")
+    page.get_by_role("button", name="Check again with these rules").click()
+    page.get_by_role("heading", name="Not ready to use").wait_for()
 
-    page.get_by_label("Contract in YAML").fill("columns: {age: {maximum: 30}}")
-    page.get_by_role("button", name="Check again").click()
+    # Accepting the finding makes the file pass again.
+    page.get_by_role("button", name="This is fine").first.click()
+    page.get_by_role("heading", name="Ready to use").wait_for()
+    page.get_by_text("Accepted by you (1)").wait_for()
+
+    page.get_by_role("tab", name="Rules").click()
+    page.get_by_role("button", name="Show as text").click()
+    rules = page.get_by_label("Rules as text")
+    assert "age.out_of_range" in rules.input_value()
+    rules.fill("columns: {age: {maximum: 30}}")
+    page.get_by_role("button", name="Check again with these rules").click()
     assert "unknown setting" in page.get_by_role("alert").inner_text()
 
-    page.get_by_role("button", name="Past runs").click()
+    with page.expect_download() as saved:
+        page.get_by_role("button", name="Save this report").click()
+    assert '"dataset_source":"customers.csv"' in Path(saved.value.path()).read_text("utf-8")
+
+    page.get_by_role("link", name="Past checks").click()
     page.locator(".history tbody tr").first.wait_for()
-    assert page.locator(".history tbody tr").count() == 2
+    assert page.locator(".history tbody tr").count() == 3
     assert page.problems == []

@@ -21,11 +21,11 @@ export function History({
 
   const names = useMemo(() => [...new Set((runs ?? []).map((r) => r.dataset))], [runs]);
   if (error) return <Problem text={error} />;
-  if (!runs) return <p className="note">Loading past runs…</p>;
+  if (!runs) return <p className="note">Loading past checks…</p>;
   if (runs.length === 0)
     return (
       <section className="start">
-        <h1>No runs yet.</h1>
+        <h1>No checks yet.</h1>
         <p className="lede">
           Files you check here are listed on this page. To add runs from the command line, use{" "}
           <code>dqk check data.csv --track</code>.
@@ -38,7 +38,7 @@ export function History({
   return (
     <section className="history">
       <header>
-        <h1>Past runs</h1>
+        <h1>Past checks</h1>
         {names.length > 1 && (
           <label>
             Dataset{" "}

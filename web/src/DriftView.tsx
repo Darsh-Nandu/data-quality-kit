@@ -1,9 +1,9 @@
 import { useState } from "react";
-import { count, fileName, percent, plural, short } from "./format";
+import { fileName, percent, plural, short } from "./format";
 import type { DriftColumn, DriftReport } from "./types";
 import { Mark, useTip } from "./ui";
 
-const WORD = { none: "No drift", moderate: "Moderate", severe: "Severe" };
+const WORD = { none: "Same", moderate: "Changed a little", severe: "Changed a lot" };
 
 export function DriftView({ report }: { report: DriftReport }) {
   const [all, setAll] = useState(false);
@@ -18,19 +18,24 @@ export function DriftView({ report }: { report: DriftReport }) {
     <>
       <section className="verdict">
         <div>
+          <p className="facts">
+            {before} ({plural(report.n_ref_rows, "row")}) and {after} (
+            {plural(report.n_cur_rows, "row")})
+          </p>
           <h1>
             {report.overall_severity === "none"
-              ? `${after} still looks like ${before}.`
-              : `${after} no longer looks like ${before}.`}
+              ? "The new data still looks the same."
+              : report.overall_severity === "moderate"
+                ? "The new data looks a little different."
+                : "The new data looks different."}
           </h1>
           <p className="lede">
             {changed.length
               ? `${changed.length} of ${plural(report.column_results.length, "compared column")} changed.`
               : `None of the ${plural(report.column_results.length, "compared column")} changed.`}{" "}
-            {report.passed ? "The gate lets it through." : "The gate blocks it."}
-          </p>
-          <p className="facts">
-            {plural(report.n_ref_rows, "row")} before, {count(report.n_cur_rows)} after
+            {report.passed
+              ? "Nothing here suggests that a model needs new training."
+              : "A model trained on the old data may give worse answers on the new data."}
           </p>
         </div>
       </section>
@@ -69,7 +74,7 @@ export function DriftView({ report }: { report: DriftReport }) {
 
       <section className="drift">
         <header>
-          <h2>{changed.length ? "What changed" : "Compared columns"}</h2>
+          <h2>{changed.length ? "What changed" : "The columns we compared"}</h2>
           <ul className="legend">
             <li>
               <i className="s-ref" />

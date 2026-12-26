@@ -93,7 +93,7 @@ export function FaultMap({
   return (
     <section className="map" aria-labelledby="map-title">
       <header>
-        <h2 id="map-title">Where the faults are</h2>
+        <h2 id="map-title">Where the problems are</h2>
         <ul className="legend">
           {used.map(([kind, word]) => (
             <li key={kind}>
@@ -103,7 +103,11 @@ export function FaultMap({
           ))}
         </ul>
       </header>
-      {used.length === 0 && <p className="note">No faulty cells in any column.</p>}
+      <p className="note">
+        {used.length === 0
+          ? "Each line is a column of your file. A problem would show up as a coloured mark."
+          : "Each line is a column of your file, from the first row on the left to the last on the right. Select a line to see what is wrong."}
+      </p>
       <div className="lanes">
         {wholeRows && (
           <div className="lane-row">

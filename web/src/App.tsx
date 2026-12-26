@@ -1,14 +1,15 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { DriftView } from "./DriftView";
 import { browserEngine, serverEngine, type Engine } from "./engine";
 import { History } from "./History";
+import { accept, download, Rules } from "./Rules";
 import { ReportView } from "./ReportView";
-import type { Boot, DriftReport, Report } from "./types";
+import { StartCheck, StartCompare } from "./Start";
+import type { Boot, DriftReport, Issue, Pair, Report, Sample } from "./types";
 import { FilePicker, Problem } from "./ui";
 
-type Page = "check" | "drift" | "history";
-const PAGES: Record<Page, string> = { check: "Check", drift: "Drift", history: "Past runs" };
 const REPO = "https://github.com/Darsh-Nandu/data-quality-kit";
+const SLOT = /(<script id="dqk-boot" type="application\/json">)[\s\S]*?(<\/script>)/;
 
 export function App({ boot }: { boot: Boot }) {
   const engine = useMemo<Engine | null>(
@@ -31,11 +32,11 @@ export function App({ boot }: { boot: Boot }) {
   return <Workspace engine={engine} boot={boot} />;
 }
 
-function Shell({ nav, children }: { nav?: React.ReactNode; children: React.ReactNode }) {
+function Shell({ nav, children }: { nav?: ReactNode; children: ReactNode }) {
   return (
     <>
       <header className="top">
-        <a className="brand" href={REPO}>
+        <a className="brand" href={nav ? "#/" : REPO}>
           <svg viewBox="0 0 20 16" aria-hidden="true">
             <path d="M0 2h20M0 8h7M14 8h6M0 14h20" />
             <path className="hot" d="M7 8h7" />
@@ -43,7 +44,10 @@ function Shell({ nav, children }: { nav?: React.ReactNode; children: React.React
           DataQualityKit
         </a>
         {nav}
-        <Theme />
+        <span className="end">
+          {nav && <a href={REPO}>GitHub</a>}
+          <Theme />
+        </span>
       </header>
       <main>{children}</main>
     </>
@@ -58,230 +62,328 @@ function Theme() {
   }, [theme]);
   const other = theme === "dark" ? "light" : "dark";
   return (
-    <button type="button" className="link quiet theme" onClick={() => setTheme(other)}>
+    <button type="button" className="link quiet" onClick={() => setTheme(other)}>
       {other === "dark" ? "Dark" : "Light"} mode
     </button>
   );
 }
 
-/** Runs one job at a time and says what it is doing while the reader waits. */
-function useJob() {
-  const [doing, setDoing] = useState("");
-  const [error, setError] = useState("");
-  const latest = useRef(0);
-  async function run<T>(what: string, job: () => Promise<T>, done: (value: T) => void) {
-    const id = ++latest.current;
-    setDoing(what);
-    setError("");
-    try {
-      const value = await job();
-      if (id === latest.current) done(value);
-    } catch (e) {
-      if (id === latest.current) setError((e as Error).message);
-    } finally {
-      if (id === latest.current) setDoing("");
-    }
-  }
-  return { doing, error, run };
+/** The address says what is open, so that the back button works and samples can be linked to. */
+function useRoute(): [string[], (path: string) => void] {
+  const read = () => location.hash.replace(/^#\/?/, "").split("/").filter(Boolean);
+  const [route, setRoute] = useState(read);
+  useEffect(() => {
+    const follow = () => {
+      setRoute(read());
+      window.scrollTo(0, 0);
+    };
+    window.addEventListener("hashchange", follow);
+    return () => window.removeEventListener("hashchange", follow);
+  }, []);
+  return [route, (path) => (location.hash = `#/${path}`)];
 }
 
-async function fetchFile(url: string): Promise<File> {
-  const reply = await fetch(url);
-  if (!reply.ok) throw new Error(`Could not download ${url}.`);
-  return new File([await reply.blob()], url.split("/").pop()!);
+interface Job {
+  doing: string;
+  error: string;
+}
+
+/** Runs one job at a time. A newer one replaces the answer of an older one. */
+function useJob() {
+  const [job, setJob] = useState<Job>({ doing: "", error: "" });
+  const latest = useRef(0);
+  async function run<T>(what: string, work: () => Promise<T>, done: (value: T) => void) {
+    const id = ++latest.current;
+    setJob({ doing: what, error: "" });
+    try {
+      const value = await work();
+      if (id !== latest.current) return;
+      done(value);
+      setJob({ doing: "", error: "" });
+    } catch (e) {
+      if (id === latest.current) setJob({ doing: "", error: (e as Error).message });
+    }
+  }
+  const stop = () => {
+    latest.current++;
+    setJob({ doing: "", error: "" });
+  };
+  return { ...job, run, stop };
+}
+
+async function get(url: string): Promise<Response> {
+  const reply = await fetch(url).catch(() => null);
+  if (!reply?.ok) throw new Error("Could not load the sample. Check your connection and try again.");
+  return reply;
+}
+const getFile = async (name: string) =>
+  new File([await (await get(`samples/${name}`)).blob()], name, { type: "text/csv" });
+
+/** The file on screen, whether it came from a sample, from disk or from the history. */
+interface Subject {
+  report: Report;
+  file: (() => Promise<File>) | null;
+  sample?: Sample;
+  /** Score before the rules were changed. */
+  before?: number;
 }
 
 function Workspace({ engine, boot }: { engine: Engine; boot: Boot }) {
-  const [page, setPage] = useState<Page>("check");
-  const [report, setReport] = useState<Report | null>(boot.report ?? null);
-  const [drift, setDrift] = useState<DriftReport | null>(boot.drift ?? null);
-  const [file, setFile] = useState<File | null>(null);
-  const [contract, setContract] = useState(boot.contract ?? "");
-  const [pair, setPair] = useState<[File | null, File | null]>([null, null]);
-  const check = useJob();
-  const compare = useJob();
+  const [route, go] = useRoute();
+  const [subject, setSubject] = useState<Subject | null>(null);
+  const [rules, setRules] = useState("");
+  const [checkedRules, setCheckedRules] = useState("");
+  const [drift, setDrift] = useState<{ report: DriftReport; pair?: Pair } | null>(null);
+  const [files, setFiles] = useState<[File | null, File | null]>([null, null]);
+  const [note, setNote] = useState("");
+  const job = useJob();
+  const samples = boot.samples ?? [];
+  const pairs = boot.pairs ?? [];
   const demo = boot.mode === "demo";
-  const pages = (Object.keys(PAGES) as Page[]).filter((p) => p !== "history" || engine.history);
-  const firstRun = demo ? " The first run downloads Python and takes a little longer." : "";
+  const privacy = demo
+    ? "Your file stays in this browser tab. It is not uploaded."
+    : "Your file is checked on this computer.";
 
-  const runCheck = (f: File, rules: string) => {
-    setFile(f);
-    check.run(`Checking ${f.name}.${firstRun}`, () => engine.check(f, rules, ""), setReport);
+  const page = route[0] ?? "";
+  const id = route[1];
+
+  // Opening a link to a sample loads it, and so does going back to one.
+  useEffect(() => {
+    job.stop();
+    if (page === "sample") {
+      const sample = samples.find((s) => s.id === id);
+      if (!sample) return go("");
+      if (subject?.sample?.id === id) return;
+      job.run(
+        `Opening ${sample.file}`,
+        async () => (await get(`samples/${sample.id}.json`)).json() as Promise<Report>,
+        (report) => {
+          setRules(sample.rules);
+          setCheckedRules(sample.rules);
+          setSubject({ report, sample, file: () => getFile(sample.file) });
+        },
+      );
+    } else if (page === "compare" && id && id !== "files") {
+      const pair = pairs.find((p) => p.id === id);
+      if (!pair) return go("compare");
+      if (drift?.pair?.id === id) return;
+      job.run(
+        "Opening the sample",
+        async () => (await get(`samples/${pair.id}.json`)).json() as Promise<DriftReport>,
+        (report) => setDrift({ report, pair }),
+      );
+    } else if ((page === "file" && !subject) || (id === "files" && !drift)) {
+      go(page === "file" ? "" : "compare"); // the page was reloaded, and files are not kept
+    }
+  }, [page, id]);
+
+  const openFile = (file: File) =>
+    job.run(
+      `Checking ${file.name}`,
+      () => engine.check(file, "", "", setNote),
+      (report) => {
+        setRules("");
+        setCheckedRules("");
+        setSubject({ report, file: async () => file });
+        go("file");
+      },
+    );
+
+  const checkAgain = (text: string) => {
+    const { report, file } = subject!;
+    job.run(
+      `Checking ${report.dataset_source} again`,
+      async () => engine.check(await file!(), text, "", setNote),
+      (next) => {
+        setRules(text);
+        setCheckedRules(text);
+        setSubject({ ...subject!, report: next, before: report.score.overall });
+        window.scrollTo({ top: 0 });
+      },
+    );
   };
-  // The example has not been downloaded until someone wants to run it again.
-  const current = async () => {
-    if (file) return file;
-    const example = await fetchFile(boot.files!.train);
-    setFile(example);
-    return example;
-  };
-  const runCompare = (next: [File | null, File | null]) => {
-    setPair(next);
+
+  const compare = (next: [File | null, File | null]) => {
+    setFiles(next);
     const [a, b] = next;
-    if (a && b)
-      compare.run(`Comparing the two files.${firstRun}`, () => engine.compare(a, b, ""), setDrift);
+    if (!a || !b) return;
+    job.run(
+      "Comparing the two files",
+      () => engine.compare(a, b, "", setNote),
+      (report) => {
+        setDrift({ report });
+        setFiles([null, null]);
+        go("compare/files");
+      },
+    );
   };
 
+  const tab = page === "compare" ? "compare" : page === "runs" ? "runs" : "";
   const nav = (
     <nav>
-      {pages.map((p) => (
-        <button
-          key={p}
-          type="button"
-          aria-current={p === page ? "page" : undefined}
-          onClick={() => setPage(p)}
-        >
-          {PAGES[p]}
-        </button>
-      ))}
+      {(
+        [
+          ["", "Check a file"],
+          ["compare", "Compare two files"],
+          ["runs", "Past checks"],
+        ] as const
+      )
+        .filter(([p]) => p !== "runs" || engine.history)
+        .map(([p, word]) => (
+          <a key={p} href={`#/${p}`} aria-current={p === tab ? "page" : undefined}>
+            {word}
+          </a>
+        ))}
     </nav>
   );
 
+  const showSubject =
+    subject && (page === "file" ? !subject.sample : page === "sample" && subject.sample?.id === id);
+  const showDrift = drift && page === "compare" && id && (id === "files" ? !drift.pair : drift.pair?.id === id);
+
   return (
     <Shell nav={nav}>
-      {page === "check" && (
+      {job.error && <Problem text={job.error} />}
+
+      {page === "" && (
+        <StartCheck
+          samples={samples}
+          privacy={privacy}
+          onSample={(s) => go(`sample/${s.id}`)}
+          onFile={openFile}
+        />
+      )}
+
+      {showSubject && (
         <>
-          {report ? (
-            <>
-              <div className="bar">
-                <FilePicker
-                  label="Check another file"
-                  onPick={(f) => {
-                    // Rules written for one file rarely fit the next one.
-                    setContract("");
-                    runCheck(f, "");
-                  }}
+          <Bar
+            back="#/"
+            look={subject.sample?.look}
+            file={subject.sample?.file}
+            onSave={() => saveReport({ report: subject.report }, subject.report.dataset_source)}
+          >
+            <FilePicker label="Check your own file" onPick={openFile} />
+          </Bar>
+          <ReportView
+            key={subject.report.metadata.created_at}
+            report={subject.report}
+            before={subject.before}
+            onAccept={
+              subject.file && !job.doing
+                ? (issue: Issue) => checkAgain(accept(rules, issue.column, issue.code))
+                : undefined
+            }
+            rules={
+              subject.file && (
+                <Rules
+                  text={rules}
+                  onChange={setRules}
+                  profile={subject.report.profile}
+                  busy={!!job.doing}
+                  changed={rules !== checkedRules}
+                  onRun={() => checkAgain(rules)}
+                  onSuggest={() =>
+                    job.run(
+                      "Reading the file to suggest rules",
+                      async () => engine.draft(await subject.file!(), setNote),
+                      setRules,
+                    )
+                  }
                 />
-                {demo && !file && (
-                  <p className="note">
-                    This is an example file with planted faults. Files you add stay in this tab and
-                    are never uploaded.
-                  </p>
-                )}
-              </div>
-              {(file || boot.files) && (
-                <details className="rules">
-                  <summary>{contract.trim() ? "Edit the contract" : "Add a contract"}</summary>
-                  <p className="note">
-                    A contract lists what each column has to look like. Change a rule and check
-                    again to see the effect.
-                  </p>
-                  <textarea
-                    aria-label="Contract in YAML"
-                    spellCheck={false}
-                    rows={Math.min(24, Math.max(8, contract.split("\n").length + 1))}
-                    value={contract}
-                    onChange={(e) => setContract(e.target.value)}
-                  />
-                  <div className="actions">
-                    <button
-                      type="button"
-                      className="primary"
-                      disabled={!!check.doing}
-                      onClick={() =>
-                        check.run(
-                          `Checking again.${firstRun}`,
-                          async () => engine.check(await current(), contract, ""),
-                          setReport,
-                        )
-                      }
-                    >
-                      Check again
-                    </button>
-                    <button
-                      type="button"
-                      disabled={!!check.doing}
-                      onClick={() =>
-                        check.run(
-                          `Reading the file.${firstRun}`,
-                          async () => engine.draft(await current()),
-                          setContract,
-                        )
-                      }
-                    >
-                      Draft rules from this file
-                    </button>
-                    <button
-                      type="button"
-                      disabled={!contract.trim()}
-                      onClick={() => download("dqk.yaml", contract)}
-                    >
-                      Download dqk.yaml
-                    </button>
-                  </div>
-                </details>
-              )}
-            </>
-          ) : (
-            <section className="start">
-              <h1>Find out what is wrong with your data before your model does.</h1>
-              <FilePicker
-                big
-                label="Drop a file here, or choose one"
-                hint="CSV, TSV, JSON or Parquet. It is checked on this computer."
-                onPick={(f) => runCheck(f, contract)}
-              />
-            </section>
-          )}
-          <Status job={check} />
-          {report && <ReportView key={report.metadata.created_at} report={report} />}
+              )
+            }
+          />
         </>
       )}
-      {page === "drift" && (
+
+      {page === "compare" && !id && (
+        <StartCompare
+          pairs={pairs}
+          privacy={privacy.replace("Your file stays", "Your files stay").replace("Your file is", "Your files are").replace("It is", "They are")}
+          files={files}
+          onPair={(p) => go(`compare/${p.id}`)}
+          onFiles={compare}
+        />
+      )}
+      {showDrift && (
         <>
-          {!drift && (
-            <section className="start">
-              <h1>See if new data still looks like the data you trained on.</h1>
-            </section>
-          )}
-          <div className={drift ? "bar" : "two"}>
-            <FilePicker
-              big={!drift}
-              label="Training data"
-              hint="The file the model learned from"
-              file={pair[0]}
-              onPick={(f) => runCompare([f, pair[1]])}
-            />
-            <FilePicker
-              big={!drift}
-              label="New data"
-              hint="A recent batch"
-              file={pair[1]}
-              onPick={(f) => runCompare([pair[0], f])}
-            />
-          </div>
-          <Status job={compare} />
-          {drift && <DriftView report={drift} />}
+          <Bar
+            back="#/compare"
+            look={drift.pair?.look}
+            onSave={() => saveReport({ drift: drift.report }, "comparison")}
+          />
+          <DriftView report={drift.report} />
         </>
       )}
-      {page === "history" && engine.history && (
+
+      {page === "runs" && engine.history && (
         <History
           store={engine.history}
-          onOpen={(r) => {
-            setReport(r);
-            setFile(null);
-            setPage("check");
+          onOpen={(report) => {
+            setRules("");
+            setCheckedRules("");
+            setSubject({ report, file: null });
+            go("file");
           }}
         />
       )}
+
+      <p className="status" role="status" hidden={!job.doing}>
+        <i />
+        <span>
+          {job.doing}
+          {demo && note && <small>{note}</small>}
+        </span>
+      </p>
     </Shell>
   );
 }
 
-function Status({ job }: { job: { doing: string; error: string } }) {
-  if (job.error) return <Problem text={job.error} />;
+function Bar({
+  back,
+  look,
+  file,
+  onSave,
+  children,
+}: {
+  back: string;
+  look?: string;
+  file?: string;
+  onSave: () => void;
+  children?: ReactNode;
+}) {
   return (
-    <p className="status" role="status" hidden={!job.doing}>
-      <i />
-      {job.doing}
-    </p>
+    <div className="bar">
+      <div className="row">
+        <a href={back}>← Choose another</a>
+        <span className="row">
+          {file && (
+            <a href={`samples/${file}`} download={file}>
+              Download this sample
+            </a>
+          )}
+          <button type="button" className="link" onClick={onSave}>
+            Save this report
+          </button>
+          {children}
+        </span>
+      </div>
+      {look && (
+        <p className="look-for">
+          <b>This is made-up sample data.</b> {look}
+        </p>
+      )}
+    </div>
   );
 }
 
-function download(name: string, text: string) {
-  const link = document.createElement("a");
-  link.href = URL.createObjectURL(new Blob([text], { type: "text/yaml" }));
-  link.download = name;
-  link.click();
-  URL.revokeObjectURL(link.href);
+/** The page can hold any report, so a saved one is this page with different data in it. */
+async function saveReport(data: Pick<Boot, "report" | "drift">, name: string) {
+  const page = await (await fetch(location.pathname)).text();
+  const json = JSON.stringify(data).replaceAll("<", "\\u003c");
+  download(
+    `${name.replace(/\.[^.]*$/, "")}-report.html`,
+    page.replace(SLOT, (_, open: string, close: string) => open + json + close),
+    "text/html",
+  );
 }

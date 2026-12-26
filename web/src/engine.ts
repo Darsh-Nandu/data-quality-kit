@@ -1,10 +1,13 @@
 import type { DriftReport, Report, Run } from "./types";
 
+/** Told what is happening during a long wait. */
+export type Note = (text: string) => void;
+
 /** Whatever runs the checks: the local server, or Python inside this browser tab. */
 export interface Engine {
-  check(file: File, contract: string, label: string): Promise<Report>;
-  compare(reference: File, current: File, contract: string): Promise<DriftReport>;
-  draft(file: File): Promise<string>;
+  check(file: File, contract: string, label: string, note: Note): Promise<Report>;
+  compare(reference: File, current: File, contract: string, note: Note): Promise<DriftReport>;
+  draft(file: File, note: Note): Promise<string>;
   history?: {
     list(): Promise<Run[]>;
     get(id: number): Promise<Report>;
@@ -52,9 +55,12 @@ const PYODIDE = "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/";
 const WORKER = `
 const base = ${JSON.stringify(PYODIDE)};
 let ready;
+const note = (text) => postMessage({ note: text });
 async function start(wheel) {
+  note("Getting Python ready. This happens once and takes 10 to 20 seconds.");
   const { loadPyodide } = await import(base + "pyodide.mjs");
   const py = await loadPyodide({ indexURL: base });
+  note("Loading the data tools. Almost there.");
   await py.loadPackage(["numpy", "pandas", "pydantic", "pyyaml"]);
   const reply = await fetch(wheel);
   if (!reply.ok) throw new Error("Could not download the dqk package.");
@@ -66,6 +72,7 @@ onmessage = async ({ data: { id, wheel, method, args } }) => {
   try {
     ready ??= start(wheel);
     const py = await ready;
+    note("");
     if (args.some((a) => typeof a === "string" && /\\.(parquet|pq)$/i.test(a)))
       await py.loadPackage("pyarrow");
     if (method === "compare") await py.loadPackage("scipy");
@@ -92,11 +99,15 @@ export function browserEngine(wheel: string): Engine {
   let next = 0;
   const waiting = new Map<number, (reply: { ok: boolean; text: string }) => void>();
 
-  function run(method: string, ...args: (string | ArrayBuffer)[]): Promise<string> {
+  let tell: Note = () => {};
+
+  function run(note: Note, method: string, ...args: (string | ArrayBuffer)[]): Promise<string> {
+    tell = note;
     if (!worker) {
       const code = URL.createObjectURL(new Blob([WORKER], { type: "text/javascript" }));
       worker = new Worker(code, { type: "module" });
       worker.onmessage = ({ data }) => {
+        if ("note" in data) return tell(data.note);
         waiting.get(data.id)?.(data);
         waiting.delete(data.id);
       };
@@ -109,12 +120,13 @@ export function browserEngine(wheel: string): Engine {
   }
 
   return {
-    check: async (file, contract, label) =>
-      JSON.parse(await run("check", file.name, await file.arrayBuffer(), contract, label)),
-    compare: async (a, b, contract) =>
-      JSON.parse(
-        await run("compare", a.name, await a.arrayBuffer(), b.name, await b.arrayBuffer(), contract),
-      ),
-    draft: async (file) => run("draft_contract", file.name, await file.arrayBuffer()),
+    check: async (file, contract, label, note) =>
+      JSON.parse(await run(note, "check", file.name, await file.arrayBuffer(), contract, label)),
+    compare: async (a, b, contract, note) => {
+      const [old, now] = await Promise.all([a.arrayBuffer(), b.arrayBuffer()]);
+      return JSON.parse(await run(note, "compare", a.name, old, b.name, now, contract));
+    },
+    draft: async (file, note) =>
+      run(note, "draft_contract", file.name, await file.arrayBuffer()),
   };
 }

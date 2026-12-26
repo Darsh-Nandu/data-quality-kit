@@ -1,12 +1,12 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
 import { FaultMap } from "./FaultMap";
-import { count, fileName, percent, plural, short, when } from "./format";
+import { count, fileName, percent, plural, short } from "./format";
 import type { ColumnProfile, Issue, Report, Severity } from "./types";
 import { Mark, useTip } from "./ui";
 
 const RANK: Record<Severity, number> = { fail: 0, warn: 1, info: 2, pass: 3, skip: 4 };
 const GROUPS: [Severity, string][] = [
-  ["fail", "Fix before using this data"],
+  ["fail", "Fix first"],
   ["warn", "Worth a look"],
   ["info", "Good to know"],
 ];
@@ -14,8 +14,32 @@ const GROUPS: [Severity, string][] = [
 const worst = (issues: Issue[]): Severity =>
   issues.reduce<Severity>((w, i) => (RANK[i.severity] < RANK[w] ? i.severity : w), "pass");
 
-export function ReportView({ report, aside }: { report: Report; aside?: ReactNode }) {
+/** Names for people who have not read the docs. */
+const CHECKS: Record<string, string> = {
+  completeness: "Missing values",
+  validity: "Wrong values",
+  uniqueness: "Repeats",
+  distribution: "Unusual values",
+  text_quality: "Texts",
+  label_quality: "Labels",
+};
+
+type Tab = "problems" | "columns" | "rules";
+
+export function ReportView({
+  report,
+  before,
+  rules,
+  onAccept,
+}: {
+  report: Report;
+  before?: number;
+  rules?: ReactNode;
+  onAccept?: (issue: Issue) => void;
+}) {
   const [column, setColumn] = useState<string | null>(null);
+  const [tab, setTab] = useState<Tab>("problems");
+  const findings = useRef<HTMLElement>(null);
   const issues = useMemo(
     () =>
       report.results
@@ -27,135 +51,209 @@ export function ReportView({ report, aside }: { report: Report; aside?: ReactNod
   const fails = issues.filter((i) => i.severity === "fail").length;
   const warns = issues.filter((i) => i.severity === "warn").length;
   const profile = report.profile.find((p) => p.name === column);
-  const name = fileName(report.dataset_source);
+  const score = Math.round(report.score.overall);
+
+  const select = (name: string | null) => {
+    setColumn(name);
+    setTab("problems");
+    // The list is often below the fold, so show that something happened.
+    if (name)
+      requestAnimationFrame(() =>
+        findings.current?.scrollIntoView({ behavior: "smooth", block: "start" }),
+      );
+  };
+
+  const tabs: [Tab, string][] = [
+    ["problems", fails + warns ? `Problems (${fails + warns})` : "Problems"],
+    ["columns", `Columns (${report.n_cols})`],
+  ];
+  if (rules) tabs.push(["rules", "Rules"]);
 
   return (
     <>
       <section className="verdict">
         <div>
-          <h1>
-            {name} {report.gate.passed ? "is ready to use." : "is not ready to use."}
-          </h1>
-          <p className="lede">
-            {fails + warns === 0
-              ? "Nothing needs fixing."
-              : [
-                  fails && `${plural(fails, "problem")} to fix`,
-                  warns && `${plural(warns, "thing")} worth a look`,
-                ]
-                  .filter(Boolean)
-                  .join(" and ") + "."}
-          </p>
           <p className="facts">
-            {plural(report.n_rows, "row")}, {plural(report.n_cols, "column")}
-            {report.metadata.created_at && <>, checked {when(report.metadata.created_at)}</>}
-            {report.metadata.has_contract ? ", against a contract" : ", without a contract"}
+            {fileName(report.dataset_source)}: {plural(report.n_rows, "row")},{" "}
+            {plural(report.n_cols, "column")}
           </p>
-          {report.gate.reasons.length > 0 && (
+          <h1>
+            {!report.gate.passed
+              ? "Not ready to use."
+              : fails + warns
+                ? "Ready to use, with a few things to check."
+                : "Ready to use."}
+          </h1>
+          <p className="lede">{summary(fails, warns)}</p>
+          {before !== undefined && Math.round(before) !== score && (
+            <p className="facts">The score was {Math.round(before)} with your earlier rules.</p>
+          )}
+          {!fails && !report.gate.passed && (
             <p className="facts">Blocked because {report.gate.reasons.join(" and ")}.</p>
           )}
         </div>
-        <div className="score">
-          <p>
-            <b>{Math.round(report.score.overall)}</b> out of 100
+        <p className="score">
+          <b>{score}</b> out of 100
+        </p>
+        <ul className="checks">
+          {report.results.map((r) => (
+            <li key={r.check_name} title={r.description}>
+              <Mark of={r.severity} />
+              <span>{CHECKS[r.check_name] ?? r.check_name.replaceAll("_", " ")}</span>
+              <b>{r.severity === "skip" ? "none here" : Math.round(r.score * 100)}</b>
+            </li>
+          ))}
+        </ul>
+        {report.score.capped_from !== null && (
+          <p className="note">
+            A file with something to fix cannot score above {score}, however good the rest is.
           </p>
-          <ul>
-            {report.results.map((r) => (
-              <li key={r.check_name} title={r.description}>
-                <Mark of={r.severity} />
-                <span>{r.check_name.replace("_", " ")}</span>
-                <span className="num">
-                  {r.severity === "skip" ? "not needed" : Math.round(r.score * 100)}
-                </span>
-              </li>
-            ))}
-          </ul>
-          {report.score.capped_from !== null && (
-            <p className="note">
-              The average is {Math.round(report.score.capped_from)}. A failed check limits the total
-              to {Math.round(report.score.overall)}.
-            </p>
-          )}
-        </div>
+        )}
       </section>
 
-      <FaultMap report={report} selected={column} onSelect={setColumn} />
-
-      <div className={profile || aside ? "split" : undefined}>
-        <section className="findings" aria-live="polite">
-          <header>
-            <h2>{column ? `Findings in ${column}` : "Findings"}</h2>
-            {column && (
-              <button type="button" className="link" onClick={() => setColumn(null)}>
-                Show all columns
-              </button>
-            )}
-          </header>
-          {shown.length === 0 && (
-            <p className="note">
-              {column ? "This column has no findings." : "Every check came back clean."}
-            </p>
-          )}
-          {GROUPS.map(([severity, title]) => {
-            const group = shown.filter((i) => i.severity === severity);
-            return (
-              group.length > 0 && (
-                <div key={severity}>
-                  <h3>{title}</h3>
-                  <ul>
-                    {group.map((issue, i) => (
-                      <Finding key={i} issue={issue} />
-                    ))}
-                  </ul>
-                </div>
-              )
-            );
-          })}
-          {report.waived.length > 0 && !column && (
-            <details>
-              <summary>{plural(report.waived.length, "finding")} accepted in the contract</summary>
-              <ul>
-                {report.waived.map((issue, i) => (
-                  <Finding key={i} issue={issue} />
-                ))}
-              </ul>
-            </details>
-          )}
-        </section>
-        {(profile || aside) && (
-          <aside>
-            {profile && <ColumnCard profile={profile} hidden={report.metadata.samples_removed} />}
-            {aside}
-          </aside>
-        )}
+      <div className="tabs" role="tablist">
+        {tabs.map(([key, word]) => (
+          <button
+            key={key}
+            type="button"
+            role="tab"
+            id={`tab-${key}`}
+            aria-selected={tab === key}
+            aria-controls="panel"
+            onClick={() => setTab(key)}
+          >
+            {word}
+          </button>
+        ))}
       </div>
 
-      <ColumnTable report={report} issues={issues} onSelect={setColumn} selected={column} />
+      <div id="panel" role="tabpanel" aria-labelledby={`tab-${tab}`} className="panel-body">
+        {tab === "problems" && (
+          <>
+            <FaultMap report={report} selected={column} onSelect={select} />
+            <div className={profile ? "split" : undefined}>
+              <section className="findings" ref={findings}>
+                <header>
+                  <h2>{column ? `Problems in ${column}` : "What we found"}</h2>
+                  {column && (
+                    <button type="button" className="link" onClick={() => setColumn(null)}>
+                      Show all columns
+                    </button>
+                  )}
+                </header>
+                {shown.length === 0 && (
+                  <p className="note">
+                    {column ? "Nothing is wrong with this column." : "Every check came back clean."}
+                  </p>
+                )}
+                {GROUPS.map(([severity, title], g) => {
+                  const group = shown.filter((i) => i.severity === severity);
+                  const first = GROUPS.slice(0, g).every(([s]) => !shown.some((i) => i.severity === s));
+                  return (
+                    group.length > 0 && (
+                      <div key={severity}>
+                        <h3>
+                          {title} ({group.length})
+                        </h3>
+                        <ul>
+                          {group.map((issue, i) => (
+                            <Finding
+                              key={`${issue.column}${issue.code}${i}`}
+                              issue={issue}
+                              open={column !== null || (first && i === 0)}
+                              onAccept={severity === "info" ? undefined : onAccept}
+                            />
+                          ))}
+                        </ul>
+                      </div>
+                    )
+                  );
+                })}
+                {report.waived.length > 0 && !column && (
+                  <div>
+                    <h3>Accepted by you ({report.waived.length})</h3>
+                    <ul>
+                      {report.waived.map((issue, i) => (
+                        <Finding key={i} issue={{ ...issue, severity: "skip" }} />
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {rules && !column && (
+                  <p className="hint">
+                    Do you know more about this data, such as which values are allowed?{" "}
+                    <button type="button" className="link" onClick={() => setTab("rules")}>
+                      Add your own rules
+                    </button>
+                  </p>
+                )}
+              </section>
+              {profile && (
+                <aside>
+                  <ColumnCard profile={profile} hidden={report.metadata.samples_removed} />
+                </aside>
+              )}
+            </div>
+          </>
+        )}
+        {tab === "columns" && <ColumnTable report={report} issues={issues} onSelect={select} />}
+        {tab === "rules" && rules}
+      </div>
     </>
   );
 }
 
-function Finding({ issue }: { issue: Issue }) {
+function summary(fails: number, warns: number): string {
+  if (fails && warns)
+    return `Fix ${plural(fails, "problem")} first. ${warns === 1 ? "One more is" : `${warns} more are`} worth a look.`;
+  if (fails) return `Fix ${plural(fails, "problem")} first.`;
+  if (warns) return `Nothing serious. ${warns === 1 ? "One thing is" : `${warns} things are`} worth a look.`;
+  return "Nothing needs fixing.";
+}
+
+function Finding({
+  issue,
+  open = false,
+  onAccept,
+}: {
+  issue: Issue;
+  open?: boolean;
+  onAccept?: (issue: Issue) => void;
+}) {
   const samples = issue.samples.filter((s) => s.value !== null || issue.kind === "missing");
   return (
-    <li className="finding">
-      <Mark of={issue.severity} />
-      <div>
-        <p>{issue.message}</p>
-        {issue.fix && <p className="fix">{issue.fix}</p>}
-        {samples.length > 0 && (
-          <table className="samples">
-            <tbody>
-              {samples.slice(0, 5).map((s) => (
-                <tr key={s.row}>
-                  <th scope="row">row {count(s.row + 1)}</th>
-                  <td>{s.value === null ? <em>empty</em> : show(s.value)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </div>
+    <li>
+      <details className="finding" open={open}>
+        <summary>
+          <Mark of={issue.severity} />
+          <span>{issue.message}</span>
+        </summary>
+        <div>
+          {issue.fix && (
+            <p>
+              <b>What to do:</b> {issue.fix}
+            </p>
+          )}
+          {samples.length > 0 && (
+            <table className="samples">
+              <caption>Examples</caption>
+              <tbody>
+                {samples.slice(0, 5).map((s) => (
+                  <tr key={s.row}>
+                    <th scope="row">row {count(s.row + 1)}</th>
+                    <td>{s.value === null ? <em>empty</em> : show(s.value)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+          {onAccept && (
+            <button type="button" className="link quiet" onClick={() => onAccept(issue)}>
+              This is fine, stop counting it
+            </button>
+          )}
+        </div>
+      </details>
     </li>
   );
 }
@@ -217,8 +315,8 @@ function ColumnCard({ profile: p, hidden }: { profile: ColumnProfile; hidden?: b
     <section className="card">
       <h2 className="mono">{p.name}</h2>
       <p className="note">
-        {p.dtype}
-        {p.role !== "feature" && p.role !== "unknown" && `, used as ${p.role}`}
+        {TYPE[p.dtype] ?? p.dtype}
+        {ROLE[p.role] && `, ${ROLE[p.role]}`}
       </p>
       <Histogram profile={p} height={84} />
       {p.histogram && (
@@ -267,6 +365,17 @@ function ColumnCard({ profile: p, hidden }: { profile: ColumnProfile; hidden?: b
   );
 }
 
+const TYPE: Record<string, string> = {
+  integer: "whole number",
+  float: "number",
+  string: "text",
+  boolean: "yes or no",
+  datetime: "date",
+  embedding: "list",
+  unknown: "empty",
+};
+const ROLE: Record<string, string> = { id: "ID", label: "the label", text: "free text" };
+
 const STAT: Record<string, string> = {
   min: "lowest",
   max: "highest",
@@ -278,17 +387,15 @@ const STAT: Record<string, string> = {
 function ColumnTable({
   report,
   issues,
-  selected,
   onSelect,
 }: {
   report: Report;
   issues: Issue[];
-  selected: string | null;
   onSelect: (column: string | null) => void;
 }) {
   return (
     <section className="columns">
-      <h2>All columns</h2>
+      <p className="note">Select a column to see its values and problems.</p>
       <div className="scroll">
         <table>
           <thead>
@@ -303,7 +410,7 @@ function ColumnTable({
               </th>
               <th scope="col">Values</th>
               <th scope="col" className="num">
-                Findings
+                Problems
               </th>
             </tr>
           </thead>
@@ -311,25 +418,20 @@ function ColumnTable({
             {report.profile.map((p) => {
               const own = issues.filter((i) => i.column === p.name);
               return (
-                <tr key={p.name} className={selected === p.name ? "on" : undefined}>
+                <tr key={p.name}>
                   <th scope="row">
                     <Mark of={worst(own)} />
                     <button
                       type="button"
                       className="link mono"
-                      onClick={() => {
-                        onSelect(p.name);
-                        document.querySelector(".findings")?.scrollIntoView({ block: "start" });
-                      }}
+                      onClick={() => onSelect(p.name)}
                     >
                       {p.name}
                     </button>
                   </th>
                   <td>
-                    {p.dtype}
-                    {["id", "label", "text"].includes(p.role) && (
-                      <span className="quiet"> ({p.role})</span>
-                    )}
+                    {TYPE[p.dtype] ?? p.dtype}
+                    {ROLE[p.role] && <span className="quiet">, {ROLE[p.role]}</span>}
                   </td>
                   <td className="num">{percent(p.missing_rate)}</td>
                   <td className="num">{p.n_unique === null ? "" : count(p.n_unique)}</td>
@@ -349,7 +451,7 @@ function ColumnTable({
                       </span>
                     ) : null}
                   </td>
-                  <td className="num">{own.length || ""}</td>
+                  <td className="num">{own.filter((i) => i.severity !== "info").length || ""}</td>
                 </tr>
               );
             })}

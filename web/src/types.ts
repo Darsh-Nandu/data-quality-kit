@@ -109,8 +109,25 @@ export interface Boot {
   version?: string;
   report?: Report;
   drift?: DriftReport;
-  /** Demo only. */
+  samples?: Sample[];
+  pairs?: Pair[];
+  /** Demo only: where to get the Python package. */
   wheel?: string;
-  contract?: string;
-  files?: { train: string };
+}
+
+export interface Sample {
+  id: string;
+  title: string;
+  about: string;
+  look: string;
+  file: string;
+  rules: string;
+}
+
+export interface Pair {
+  id: string;
+  title: string;
+  about: string;
+  look: string;
+  files: [string, string];
 }
