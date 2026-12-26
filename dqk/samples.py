@@ -277,6 +277,7 @@ class Sample:
     file: str
     make: Callable[[], pd.DataFrame] = field(repr=False)
     rules: str = ""
+    source: str = ""  # where a real file comes from; empty for made-up data
 
 
 @dataclass(frozen=True)
@@ -289,6 +290,17 @@ class SamplePair:
     files: tuple[str, str]
     make: tuple[Callable[[], pd.DataFrame], Callable[[], pd.DataFrame]] = field(repr=False)
 
+
+def _real(name: str) -> Callable[[], pd.DataFrame]:
+    return lambda: pd.read_csv(Path(__file__).parent / "data" / f"{name}.csv.gz")
+
+
+FLIGHT_RULES = """\
+version: 1
+columns:
+  sched_dep_time: {max_missing: 0.05}
+  sched_arr_time: {max_missing: 0.05}
+"""
 
 SAMPLES: dict[str, Sample] = {
     "customers": Sample(
@@ -321,6 +333,23 @@ SAMPLES: dict[str, Sample] = {
         "Some reviews were labelled twice, and the two labels do not agree.",
         "reviews.csv",
         _reviews,
+    ),
+    "hospitals": Sample(
+        "US hospitals",
+        "Quality measures for 1,000 hospital records, published by the US government.",
+        "Researchers added typing errors to it, such as 'birminghxm', to test cleaning tools.",
+        "hospitals.csv",
+        _real("hospital"),
+        source="https://github.com/BigDaMa/raha",
+    ),
+    "flights": Sample(
+        "Flight times from 38 websites",
+        "Departure and arrival times of the same flights, as each site showed them.",
+        "A third of the scheduled times are missing, and the sites write times in different ways.",
+        "flights.csv",
+        _real("flights"),
+        FLIGHT_RULES,
+        source="https://github.com/BigDaMa/raha",
     ),
     "bikes": Sample(
         "Bike trips, a clean file",
@@ -370,6 +399,7 @@ def catalogue() -> dict[str, list[dict[str, object]]]:
                 "look": s.look,
                 "file": s.file,
                 "rules": s.rules,
+                "source": s.source,
             }
             for key, s in SAMPLES.items()
         ],

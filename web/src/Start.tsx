@@ -26,7 +26,16 @@ export function StartCheck({
       <div className="choose">
         <section>
           <h2>Try it with a sample</h2>
-          <Cards items={samples} onPick={onSample} />
+          <Cards items={samples.filter((s) => !s.source)} onPick={onSample} />
+          <h2>Or with real public data</h2>
+          <Cards items={samples.filter((s) => s.source)} onPick={onSample} />
+          <p className="note">
+            How good is it?{" "}
+            <a href="https://github.com/Darsh-Nandu/data-quality-kit#how-well-it-works">
+              See the test on 150 tables with known errors
+            </a>
+            .
+          </p>
         </section>
         <section>
           <h2>Or use your own file</h2>

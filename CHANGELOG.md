@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.4.0
+
+### Added
+- A benchmark on 150 real tables with known errors, with deepchecks and ydata-profiling on the same
+  files.
+- A consistency check: mixed units, odd formats, misspellings, broken characters, and columns that
+  contradict each other.
+- Two real files among the samples: US hospitals, and flight times from 38 websites.
+- The number of affected rows, in the report.
+
+### Changed
+- The score follows the damage. It used to stop at 59 for nearly every file with a failure.
+- Missing values fail a file from 50% instead of 20%, unless the contract sets a limit.
+- Repeated texts are only a warning when the file has labels.
+
+### Fixed
+- Zip codes, phone numbers and other codes are no longer tested for extreme values.
+- A film called "Unknown" is not a missing value.
+
 ## 0.3.0
 
 ### Added

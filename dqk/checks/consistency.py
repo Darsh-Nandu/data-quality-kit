@@ -212,7 +212,7 @@ class ConsistencyCheck(BaseCheck):
             codes[meta.name] = pd.factorize(values)[0].astype(np.int64)
             if len(codes) == _MAX_COLUMNS:
                 break
-        rows = np.arange(n)
+        rows: Codes = np.arange(n, dtype=np.int64)
         if n > _SAMPLE:
             rows = np.sort(np.random.default_rng(0).choice(n, _SAMPLE, replace=False))
         sample = {c: v[rows] for c, v in codes.items()}
@@ -223,7 +223,7 @@ class ConsistencyCheck(BaseCheck):
             if not deciders:
                 continue
             against, votes = np.zeros(n, dtype=np.int32), np.zeros(n, dtype=np.int32)
-            expected = np.full(n, -1, dtype=np.int64)
+            expected: Codes = np.full(n, -1, dtype=np.int64)
             for a in deciders:
                 usual = _usual_partner(codes[a], codes[b])
                 has_say = (usual >= 0) & (codes[b] >= 0)
@@ -233,8 +233,13 @@ class ConsistencyCheck(BaseCheck):
                 against += breaks
                 expected = np.where(breaks, usual, expected)
             mask = (against > 0) & (against * 2 > votes)
+            if float(mask.mean()) > 1 - self.min_agreement:
+                continue
+            for fault in result.faults:  # already reported as misspelled or in an odd format
+                if fault.column == b:
+                    mask &= ~fault.mask
             share = float(mask.mean())
-            if not mask.any() or share > 1 - self.min_agreement:
+            if not mask.any():
                 continue
             depends[b] = deciders
             first = int(np.argmax(mask))
@@ -242,7 +247,8 @@ class ConsistencyCheck(BaseCheck):
             named = " and ".join(f"'{a}'" for a in deciders[:2])
             result.add_issue(
                 f"'{b}' normally follows from {named}. {_rows(mask, 'breaks', 'break')} "
-                f"the habit, such as {str(df[b].iloc[first])[:40]!r} where {str(should)[:40]!r} is usual.",
+                f"the habit, such as {str(df[b].iloc[first])[:40]!r} "
+                f"where {str(should)[:40]!r} is usual.",
                 b,
                 # One or two exceptions can easily be real.
                 CheckSeverity.WARN if mask.sum() > 2 else CheckSeverity.INFO,
@@ -263,8 +269,12 @@ class ConsistencyCheck(BaseCheck):
         if both.sum() < max(20, 0.3 * len(a)):
             return False
         agree = float((usual[both] == b[both]).mean())
-        guess = float(np.bincount(b[both]).max()) / float(both.sum())
+        guess = float(np.max(np.bincount(b[both]))) / float(both.sum())
         return self.min_agreement <= agree < 1 and (1 - agree) < 0.2 * (1 - guess)
+
+
+def _n_codes(codes: Codes) -> int:
+    return int(np.max(codes)) + 1 if len(codes) else 0
 
 
 def _usual_partner(a: Codes, b: Codes) -> Codes:
@@ -273,7 +283,7 @@ def _usual_partner(a: Codes, b: Codes) -> Codes:
     both = (a >= 0) & (b >= 0)
     if not both.any():
         return out
-    size, width = int(np.max(a)) + 1, int(np.max(b)) + 1
+    size, width = _n_codes(a), _n_codes(b)
     pairs, counts = np.unique(a[both] * width + b[both], return_counts=True)
     left, right = pairs // width, pairs % width
     order = np.lexsort((counts, left))
@@ -289,7 +299,7 @@ def _usual_partner(a: Codes, b: Codes) -> Codes:
 
 def _pair_counts(a: Codes, b: Codes) -> Codes:
     """For each row, how many rows have the same two values."""
-    pairs: Codes = a * (int(np.max(b)) + 2) + b
+    pairs: Codes = a * (_n_codes(b) + 1) + b
     _, group, counts = np.unique(pairs, return_inverse=True, return_counts=True)
     out: Codes = counts[group].astype(np.int64)
     return out

@@ -14,7 +14,7 @@ of your own. The demo runs the real Python package inside the page, so your file
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/report-dark.png">
-  <img alt="Report for train.csv: not ready to use, 59 out of 100. A map shows each column as a line, with blocks where values are missing, invalid, repeated or extreme." src="assets/report-light.png">
+  <img alt="Report for train.csv: not ready to use, 14 out of 100. A map shows each column as a line, with blocks where values are missing, invalid, repeated or extreme." src="assets/report-light.png">
 </picture>
 
 Each line in the map is a column, and the file runs from left to right. In this example an import
@@ -103,13 +103,14 @@ python examples/churn/pipeline.py
 |---|---|
 | completeness | missing values, empty columns, stand-ins such as `?` and `-999` |
 | validity | wrong types, broken contract rules, one value spelled several ways, constant columns |
+| consistency | mixed units and formats, misspellings, broken characters, columns that contradict each other |
 | uniqueness | repeated rows, reused IDs, near-duplicate text (optional) |
 | distribution | extreme values, strong skew, rare categories |
 | text_quality | blank, very short, very long, all-caps and repeated texts, mixed languages (optional) |
 | label_quality | missing labels, imbalance, same input with different labels, features that give the label away |
 
-The score is a weighted average of the checks. If any check fails, the score cannot go above 59, so
-a good average never hides a serious fault.
+The score starts at 100 and falls with every problem, faster when the problem touches more rows.
+Below 60 there is something to fix, and a file with ten failures scores lower than one with five.
 
 Drift is judged by the size of the change: PSI for numbers and Jensen-Shannon distance for
 categories, plus missing values, new categories and changed types. The p-value only rules out
@@ -122,18 +123,48 @@ noise, because with enough rows every change is significant.
 
 ## How well it works
 
+### On real data
+
+[`benchmarks/real_data.py`](benchmarks/real_data.py) checks 150 public tables that come in two
+versions: as found, and with the errors corrected. No tool gets any rules. A column counts as
+**caught** when a tool flags it for a reason that is gone once the errors are corrected. Flagging a
+column that has no errors is a **false alarm**.
+
+| Caught | v0.3 | **v0.4** | [deepchecks](https://github.com/deepchecks/deepchecks) | [ydata-profiling](https://github.com/ydataai/ydata-profiling) |
+|---|---|---|---|---|
+| 143 US government tables | 16% | **49%** | 38% | 10% |
+| 5 files used while improving the checks | 31% | **69%** | 40% | 22% |
+| 2 other files (restaurants, taxes) | 6% | 6% | 6% | 0% |
+
+| False alarms | v0.3 | **v0.4** | deepchecks | ydata-profiling |
+|---|---|---|---|---|
+| 143 US government tables | 15% | 17% | **1%** | 7% |
+| 5 files used while improving the checks | 29% | 38% | 48% | 38% |
+| 2 other files (restaurants, taxes) | 43% | 43% | 36% | **29%** |
+
+What to take from this:
+
+- It catches more than the other two on most of these files, but deepchecks is far quieter on the
+  government tables. Most of the false alarms there are extreme values that turn out to be real.
+- About half of the faulty columns are still missed. The restaurant file shows why: a wrong phone
+  number or rating looks as normal as a right one, and needs a rule or a second source. In the tax
+  file, most of the listed errors are the same number written in another way, such as 5.0 and 5.
+- The errors in the government tables were added by researchers. The five other files were in front
+  of me while I improved the checks, so the government tables are the fairer test. Their
+  results did not lead to any change in the checks.
+- The other tools do more than this one task, and I ran them with their default limits.
+
+Correcting a file raised its score for 137 of the 150 tables, left it the same for 7 and lowered it
+for 6. The data comes from [Raha](https://github.com/BigDaMa/raha),
+[ED2](https://github.com/BigDaMa/ExampleDrivenErrorDetection) and
+[Matelda](https://github.com/LUH-DBS/Matelda).
+
+### On planted faults
+
 [`benchmarks/detection.py`](benchmarks/detection.py) plants 12 kinds of fault, one at a time, in 20
-clean files of 2,000 rows, and counts how many are reported on the right column without a contract.
-
-| | v0.1 | v0.3 |
-|---|---|---|
-| Found, 2 to 10% of rows affected | 100 of 240 | 220 of 240 |
-| Found, 0.5% of rows affected | 80 of 240 | 200 of 240 |
-| False alarms per clean file | 7.0 | 0 |
-
-I wrote both the planted faults and the checks, so expect lower numbers on your data. Two things it
-misses here: values that are off by a factor of 3, which still look plausible, and gaps in under 5%
-of rows, which are not reported unless a contract says so.
+clean files of 2,000 rows. I wrote both the faults and the checks, so this mostly guards against
+steps backwards: 220 of 240 are found when 2 to 10% of rows are affected, 200 of 240 at 0.5%, with
+no false alarms.
 
 Checking 1 million rows and 11 columns takes about 8 seconds on my laptop.
 

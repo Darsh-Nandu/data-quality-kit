@@ -38,10 +38,10 @@ export interface Report {
   dataset_source: string;
   n_rows: number;
   n_cols: number;
+  n_rows_affected: number;
   score: {
     overall: number;
     grade: string;
-    capped_from: number | null;
     breakdown: Record<string, number>;
   };
   results: CheckResult[];
@@ -122,6 +122,8 @@ export interface Sample {
   look: string;
   file: string;
   rules: string;
+  /** Where a real file comes from. Empty for made-up data. */
+  source: string;
 }
 
 export interface Pair {

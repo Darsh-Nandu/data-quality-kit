@@ -18,6 +18,7 @@ const worst = (issues: Issue[]): Severity =>
 const CHECKS: Record<string, string> = {
   completeness: "Missing values",
   validity: "Wrong values",
+  consistency: "Consistency",
   uniqueness: "Repeats",
   distribution: "Unusual values",
   text_quality: "Texts",
@@ -81,10 +82,16 @@ export function ReportView({
             {!report.gate.passed
               ? "Not ready to use."
               : fails + warns
-                ? "Ready to use, with a few things to check."
+                ? score < 80
+                  ? "Check this before you use it."
+                  : "Ready to use, with a few things to check."
                 : "Ready to use."}
           </h1>
-          <p className="lede">{summary(fails, warns)}</p>
+          <p className="lede">
+            {summary(fails, warns)}
+            {report.n_rows_affected > 0 &&
+              ` ${report.n_rows_affected.toLocaleString("en")} of ${plural(report.n_rows, "row")} ${report.n_rows_affected === 1 ? "is" : "are"} affected.`}
+          </p>
           {before !== undefined && Math.round(before) !== score && (
             <p className="facts">The score was {Math.round(before)} with your earlier rules.</p>
           )}
@@ -104,11 +111,10 @@ export function ReportView({
             </li>
           ))}
         </ul>
-        {report.score.capped_from !== null && (
-          <p className="note">
-            A file with something to fix cannot score above {score}, however good the rest is.
-          </p>
-        )}
+        <p className="note">
+          100 means no problems. Below 60 means there is something to fix. The score falls with every
+          problem, and falls further when a problem touches more rows.
+        </p>
       </section>
 
       <div className="tabs" role="tablist">

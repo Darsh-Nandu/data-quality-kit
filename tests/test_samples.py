@@ -12,6 +12,8 @@ from dqk import Contract, samples
         ("orders", {("unit_price", "out_of_range"), ("order_id", "duplicate_key")}),
         ("sensors", {("temperature", "outliers"), ("co2", "missing_values")}),
         ("reviews", {("sentiment", "conflicting_labels")}),
+        ("hospitals", {("zip", "wrong_type"), ("city", "misspelling")}),
+        ("flights", {("sched_dep_time", "missing_values"), ("sched_dep_time", "contradiction")}),
         ("bikes", set()),
     ],
 )

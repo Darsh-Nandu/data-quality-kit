@@ -8,7 +8,7 @@ from dqk.core.loader import LoadError
 from dqk.drift import DriftReport, DriftSeverity, compare_datasets
 from dqk.scoring.scorer import QualityReport
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 __all__ = [
     "BaseCheck",

@@ -265,6 +265,7 @@ function Workspace({ engine, boot }: { engine: Engine; boot: Boot }) {
           <Bar
             back="#/"
             look={subject.sample?.look}
+            source={subject.sample?.source}
             file={subject.sample?.file}
             onSave={() => saveReport({ report: subject.report }, subject.report.dataset_source)}
           >
@@ -348,12 +349,14 @@ function Workspace({ engine, boot }: { engine: Engine; boot: Boot }) {
 function Bar({
   back,
   look,
+  source,
   file,
   onSave,
   children,
 }: {
   back: string;
   look?: string;
+  source?: string;
   file?: string;
   onSave: () => void;
   children?: ReactNode;
@@ -376,7 +379,8 @@ function Bar({
       </div>
       {look && (
         <p className="look-for">
-          <b>This is made-up sample data.</b> {look}
+          <b>{source ? "This is real public data." : "This is made-up sample data."}</b> {look}{" "}
+          {source && <a href={source}>Where it comes from</a>}
         </p>
       )}
     </div>
