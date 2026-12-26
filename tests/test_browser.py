@@ -8,6 +8,7 @@ import os
 import threading
 import time
 from collections.abc import Iterator
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pandas as pd
@@ -17,6 +18,12 @@ from dqk import DQKDataset
 
 playwright = pytest.importorskip("playwright.sync_api")
 uvicorn = pytest.importorskip("uvicorn")
+
+
+class _Stopped(datetime):
+    @classmethod
+    def now(cls, tz: object = None) -> datetime:
+        return datetime(2026, 1, 1, tzinfo=timezone.utc)
 
 
 @pytest.fixture(scope="module")
@@ -81,8 +88,14 @@ def test_a_first_visit(page: playwright.Page, app_url: str) -> None:
 
 
 def test_rules_and_history(
-    page: playwright.Page, app_url: str, customers: pd.DataFrame, tmp_path: Path
+    page: playwright.Page,
+    app_url: str,
+    customers: pd.DataFrame,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # Two checks within one second have the same time, and still have to count as two reports.
+    monkeypatch.setattr("dqk.scoring.scorer.datetime", _Stopped)
     file = tmp_path / "customers.csv"
     customers.to_csv(file, index=False)
     page.goto(app_url)

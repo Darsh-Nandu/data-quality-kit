@@ -13,6 +13,7 @@ from io import StringIO
 from pathlib import Path
 
 import numpy as np
+import numpy.typing as npt
 import pandas as pd
 
 COUNTRIES = ["India", "Singapore", "Germany", "Brazil"]
@@ -105,7 +106,7 @@ def production_batch(n: int, seed: int) -> pd.DataFrame:
     return df.drop(columns="churned")
 
 
-def _pick(r: np.random.Generator, n: int, share: float) -> np.ndarray:
+def _pick(r: np.random.Generator, n: int, share: float) -> npt.NDArray[np.int64]:
     return r.choice(n, int(n * share), replace=False)
 
 

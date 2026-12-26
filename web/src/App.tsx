@@ -237,6 +237,12 @@ function Workspace({ engine, boot }: { engine: Engine; boot: Boot }) {
     </nav>
   );
 
+  // A new report starts on its first tab. Its time is no use as a key: two checks can share a second.
+  const shown = useRef(new WeakMap<Report, number>());
+  const seen = useRef(0);
+  if (subject && !shown.current.has(subject.report))
+    shown.current.set(subject.report, ++seen.current);
+
   const showSubject =
     subject && (page === "file" ? !subject.sample : page === "sample" && subject.sample?.id === id);
   const showDrift = drift && page === "compare" && id && (id === "files" ? !drift.pair : drift.pair?.id === id);
@@ -265,7 +271,7 @@ function Workspace({ engine, boot }: { engine: Engine; boot: Boot }) {
             <FilePicker label="Check your own file" onPick={openFile} />
           </Bar>
           <ReportView
-            key={subject.report.metadata.created_at}
+            key={shown.current.get(subject.report)}
             report={subject.report}
             before={subject.before}
             onAccept={
