@@ -1,0 +1,18 @@
+# What the churn model needs from its data.
+version: 1
+columns:
+  customer_id:     {type: string, role: id, unique: true, max_missing: 0}
+  signup_date:     {type: datetime, max_missing: 0}
+  age:             {type: integer, min: 18, max: 100, max_missing: 0.02}
+  country:         {type: string, allowed: [India, Singapore, Germany, Brazil]}
+  plan:            {type: string, allowed: [basic, plus, pro]}
+  monthly_spend:   {type: float, min: 0, max: 500}
+  support_tickets: {type: integer, min: 0}
+  idle_days:       {type: integer, min: 0, max: 365}
+  satisfaction:    {type: integer, min: 1, max: 5, max_missing: 0.05}
+  feedback:        {role: text, required: false}
+  churned:         {type: integer, role: label, allowed: [0, 1], max_missing: 0}
+gate:
+  min_score: 85
+drift:
+  fail_on: severe

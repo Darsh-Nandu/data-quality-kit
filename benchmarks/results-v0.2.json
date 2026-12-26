@@ -1,0 +1,55 @@
+{
+  "trials": 20,
+  "rows": 2000,
+  "found": {
+    "text in a number column": {
+      "typical": 20,
+      "light": 20
+    },
+    "unreadable dates": {
+      "typical": 20,
+      "light": 20
+    },
+    "missing values": {
+      "typical": 20,
+      "light": 0
+    },
+    "-999 as missing": {
+      "typical": 20,
+      "light": 20
+    },
+    "'?' as missing": {
+      "typical": 20,
+      "light": 20
+    },
+    "wrong unit (100x)": {
+      "typical": 20,
+      "light": 20
+    },
+    "wrong unit (3x)": {
+      "typical": 0,
+      "light": 0
+    },
+    "inconsistent spelling": {
+      "typical": 20,
+      "light": 20
+    },
+    "repeated rows": {
+      "typical": 20,
+      "light": 20
+    },
+    "reused IDs": {
+      "typical": 20,
+      "light": 20
+    },
+    "blank text": {
+      "typical": 20,
+      "light": 20
+    },
+    "missing labels": {
+      "typical": 20,
+      "light": 20
+    }
+  },
+  "false_alarms": 0
+}
