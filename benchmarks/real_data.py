@@ -8,6 +8,7 @@ The cells that differ are the errors. No tool is given any rules or told where t
     python benchmarks/real_data.py run ydata            # needs ydata-profiling
     python benchmarks/real_data.py run deepchecks       # needs deepchecks
     python benchmarks/real_data.py table                # prints the comparison
+    python benchmarks/real_data.py scores               # score before and after correction
 
 The tools need different versions of pandas, so run each in an environment of its own.
 
@@ -18,6 +19,7 @@ measure the result, so they are the fairer test.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import time
 import urllib.parse
@@ -30,9 +32,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-RAW = "https://raw.githubusercontent.com"
-RAHA = "BigDaMa/raha/7be1334b8c7bbdac3f47ef514fb3e1e8c5fc181c"
-ED2 = "BigDaMa/ExampleDrivenErrorDetection/ae8bc24fc441957d9a29e5fa4cc247f1805d8b4d"
+RAHA = ("BigDaMa/raha", "7be1334b8c7bbdac3f47ef514fb3e1e8c5fc181c")
+ED2 = ("BigDaMa/ExampleDrivenErrorDetection", "ae8bc24fc441957d9a29e5fa4cc247f1805d8b4d")
 MATELDA = ("LUH-DBS/Matelda", "d180052c80614c57831a42950550d47b00eb513f")
 SEEN = ["beers", "flights", "hospital", "movies_1", "rayyan"]
 MAX_ROWS = 20_000  # the largest tables are cut to their first rows, for every tool alike
@@ -42,43 +43,53 @@ warnings.filterwarnings("ignore")
 
 # ---------------------------------------------------------------- data
 def fetch(folder: Path) -> None:
-    jobs: dict[Path, str] = {}
-    for name in [*SEEN, "tax"]:
-        for side in ("dirty", "clean"):
-            where = "seen" if name in SEEN else "unseen"
-            jobs[folder / where / name / f"{side}.csv"] = f"{RAHA}/datasets/{name}/{side}.csv"
-    for side in ("dirty", "clean"):
-        path = folder / "unseen" / "restaurants" / f"{side}.csv"
-        jobs[path] = f"{ED2}/datasets/Restaurants_{side}.csv"
-    repo, sha = MATELDA
-    with urllib.request.urlopen(
-        f"https://api.github.com/repos/{repo}/git/trees/{sha}?recursive=1"
-    ) as r:
-        tree = json.load(r)["tree"]
-    for item in tree:
-        parts = item["path"].split("/")
-        if parts[:2] == ["datasets", "DGov_NTR"] and parts[-1] in ("dirty.csv", "clean.csv"):
-            jobs[folder / "government" / parts[2] / parts[-1]] = f"{repo}/{sha}/{item['path']}"
+    jobs: list[tuple[Path, str, str]] = []
+    for repo, sha in (RAHA, ED2, MATELDA):
+        api = f"https://api.github.com/repos/{repo}/git/trees/{sha}?recursive=1"
+        with urllib.request.urlopen(api, timeout=60) as r:
+            tree = json.load(r)["tree"]
+        for item in tree:
+            where = _place(repo, item["path"])
+            if where:
+                url = f"https://raw.githubusercontent.com/{repo}/{sha}/{item['path']}"
+                jobs.append((folder / where, urllib.parse.quote(url, safe=":/"), item["sha"]))
 
-    def get(job: tuple[Path, str]) -> None:
-        path, url = job
+    def get(job: tuple[Path, str, str]) -> None:
+        path, url, sha = job
         path.parent.mkdir(parents=True, exist_ok=True)
         for attempt in range(5):
-            if path.exists():
+            if path.exists() and _git_sha(path.read_bytes()) == sha:
                 return
             try:
-                with urllib.request.urlopen(f"{RAW}/{urllib.parse.quote(url)}", timeout=20) as r:
-                    part = path.with_suffix(".part")
-                    part.write_bytes(r.read())
-                    part.rename(path)
+                with urllib.request.urlopen(url, timeout=20) as r:
+                    path.write_bytes(r.read())
             except OSError:
-                if attempt == 4:
-                    raise
                 time.sleep(2**attempt)
+        raise SystemExit(f"Could not download {url}")
 
     with ThreadPoolExecutor(12) as pool:
-        list(pool.map(get, jobs.items()))
-    print(f"{len(jobs)} files in {folder}")
+        list(pool.map(get, jobs))
+    print(f"{len(jobs)} files in {folder}, all with the right contents")
+
+
+def _place(repo: str, path: str) -> str | None:
+    """Where a file of one of the repositories goes, or None if it is not used."""
+    top, *middle, name = ["", *path.split("/")][-max(2, path.count("/") + 1) :]
+    if top != "datasets" or (not middle and repo != ED2[0]):
+        return None
+    if repo == ED2[0] and name in ("Restaurants_dirty.csv", "Restaurants_clean.csv"):
+        return f"unseen/restaurants/{name.removeprefix('Restaurants_')}"
+    if name not in ("dirty.csv", "clean.csv"):
+        return None
+    if repo == RAHA[0] and middle != ["toy"]:
+        return f"{'seen' if middle[0] in SEEN else 'unseen'}/{middle[0]}/{name}"
+    if repo == MATELDA[0] and middle[0] == "DGov_NTR":
+        return f"government/{middle[1]}/{name}"
+    return None
+
+
+def _git_sha(data: bytes) -> str:
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
 
 
 def load(folder: Path) -> tuple[pd.DataFrame, pd.DataFrame, np.ndarray]:
@@ -208,54 +219,74 @@ def run(tool: str, data: Path, out: Path, groups: list[str], workers: int) -> No
 
 # ---------------------------------------------------------------- results
 def summarise(rows: list[dict[str, Any]]) -> dict[str, float]:
-    bad = hit = flagged = clean_flags = n_clean = 0
+    """
+    ``caught`` counts columns with errors that a tool flags for a reason that is gone once the
+    errors are corrected. A flag that stays was about something else. ``false_alarms`` counts flags
+    on columns without a single error.
+
+    Plain recall and precision would mislead here: in the government tables three columns out of
+    four have errors, so flagging columns at random already looks precise.
+    """
+    bad = caught = good = alarms = 0
     for r in rows:
-        found = set(r.get("dirty", {}))
-        bad += len(r["bad"])
-        hit += len(found & set(r["bad"]))
-        flagged += len(found)
-        clean_flags += len(r.get("clean", {}))
-        n_clean += r["columns"]
-    out = {
+        dirty, clean, wrong = r.get("dirty", {}), r.get("clean", {}), set(r["bad"])
+        bad += len(wrong)
+        good += r["columns"] - len(wrong)
+        caught += sum(bool(set(dirty.get(c, [])) - set(clean.get(c, []))) for c in wrong)
+        alarms += len(set(dirty) - wrong)
+    return {
         "tables": len(rows),
-        "bad_columns": bad,
-        "found": hit,
-        "recall": hit / max(1, bad),
-        "precision": hit / max(1, flagged),
-        "flagged_in_corrected": clean_flags / max(1, n_clean),
+        "columns_with_errors": bad,
+        "caught": caught,
+        "columns_without_errors": good,
+        "false_alarms": alarms,
         "crashed": sum("dirty_error" in r or "clean_error" in r for r in rows),
-        "seconds": sum(r["seconds"] for r in rows),
     }
-    if any("marked_cells" in r for r in rows):
-        right = sum(r.get("right_cells", 0) for r in rows)
-        out["cell_recall"] = right / max(1, sum(r["wrong_cells"] for r in rows))
-        out["cell_precision"] = right / max(1, sum(r.get("marked_cells", 0) for r in rows))
-    return {k: round(v, 4) for k, v in out.items()}
 
 
 def table(out: Path) -> None:
+    results = {}
     for path in sorted(out.glob("*-*.json")):
-        rows = json.loads(path.read_text("utf-8"))
-        s = summarise(rows)
+        s = summarise(json.loads(path.read_text("utf-8")))
+        results[path.stem] = s
         print(
-            f"{path.stem:28} columns found {s['found']:>4}/{s['bad_columns']:<4} "
-            f"recall {s['recall']:.0%}  precision {s['precision']:.0%}  "
-            f"flagged after correction {s['flagged_in_corrected']:.0%}  "
-            f"crashed {s['crashed']}  {s['seconds']:.0f} s"
-            + (
-                f"  | cells: recall {s['cell_recall']:.0%} precision {s['cell_precision']:.0%}"
-                if "cell_recall" in s
-                else ""
-            )
+            f"{path.stem:24} caught {s['caught']:>4} of {s['columns_with_errors']:<5}"
+            f"({s['caught'] / s['columns_with_errors']:.0%})   false alarms {s['false_alarms']:>3} "
+            f"of {s['columns_without_errors']:<4}"
+            f"({s['false_alarms'] / s['columns_without_errors']:.0%})   crashed {s['crashed']}"
         )
+    (out / "summary.json").write_text(json.dumps(results, indent=1), "utf-8")
+
+
+def _scores(path: str) -> tuple[float, float]:
+    from dqk import DQKDataset
+
+    dirty, clean, _ = load(Path(path))
+    before, after = (
+        DQKDataset.from_dataframe(t).run_checks().score.overall for t in (dirty, clean)
+    )
+    return before, after
+
+
+def scores(data: Path, workers: int) -> None:
+    """Does a file score higher once its errors are corrected?"""
+    paths = [str(p) for g in ("seen", "unseen", "government") for p in sorted((data / g).iterdir())]
+    with ProcessPoolExecutor(workers) as pool:
+        pairs = list(pool.map(_scores, paths))
+    up = sum(a < b for a, b in pairs)
+    same = sum(a == b for a, b in pairs)
+    print(f"{len(pairs)} tables: {up} score higher once corrected, {same} the same, ", end="")
+    print(f"{len(pairs) - up - same} lower")
+    before, after = (np.median(side) for side in zip(*pairs, strict=True))
+    print(f"median score {before:.0f} as found, {after:.0f} corrected")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("action", choices=["fetch", "run", "table"])
+    parser.add_argument("action", choices=["fetch", "run", "table", "scores"])
     parser.add_argument("tool", nargs="?", choices=list(TOOLS))
-    parser.add_argument("--data", type=Path, default=Path.home() / ".cache" / "dqk-benchmark")
-    parser.add_argument("--out", type=Path, default=Path(__file__).parent / "real")
+    parser.add_argument("--data", type=Path, default=Path.home() / ".cache/dqk-benchmark/data")
+    parser.add_argument("--out", type=Path, default=Path(__file__).parent / "out")
     parser.add_argument("--group", action="append", choices=["seen", "unseen", "government"])
     parser.add_argument("--workers", type=int, default=4)
     args = parser.parse_args()
@@ -263,6 +294,8 @@ def main() -> None:
         fetch(args.data)
     elif args.action == "table":
         table(args.out)
+    elif args.action == "scores":
+        scores(args.data, args.workers)
     elif args.tool is None:
         parser.error("say which tool to run")
     else:

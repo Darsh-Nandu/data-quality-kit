@@ -14,3 +14,4 @@ node_modules/
 web/dist/
 examples/churn/data/
 examples/churn/out/
+benchmarks/out/
