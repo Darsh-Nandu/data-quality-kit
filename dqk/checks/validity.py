@@ -90,7 +90,7 @@ class ValidityCheck(BaseCheck):
             if col in self.range_guards:
                 lo, hi = self.range_guards[col]
                 values = dataset.numeric(col)
-                bad = np.zeros(len(df), dtype=bool)
+                bad: BoolMask = np.zeros(len(df), dtype=bool)
                 if lo is not None:
                     bad |= as_mask(values < lo)
                 if hi is not None:
