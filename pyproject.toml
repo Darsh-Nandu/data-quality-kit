@@ -94,4 +94,4 @@ source = ["dqk"]
 packages = ["dqk"]
 
 [tool.hatch.build.targets.sdist]
-exclude = ["web", "assets", ".github"]
+exclude = ["web", "docs", ".github"]
